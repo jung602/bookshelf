@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { BookConfig } from '../../objects'
+import { useNotice } from '../../../Notice'
 
 interface CollectionAddControlProps {
   onBookCreate: (config: BookConfig) => void
@@ -9,6 +10,7 @@ interface CollectionAddControlProps {
 
 export default function CollectionAddControl({ onBookCreate }: CollectionAddControlProps) {
   const [showBookCreator, setShowBookCreator] = useState(false)
+  const notify = useNotice()
   const [bookTitle, setBookTitle] = useState('')
   const [bookThickness, setBookThickness] = useState(3)
   const [bookAspectRatio, setBookAspectRatio] = useState(1)
@@ -23,7 +25,7 @@ export default function CollectionAddControl({ onBookCreate }: CollectionAddCont
 
   const handleBookCreate = () => {
     if (!imageFile || !bookTitle.trim()) {
-      alert('Please enter both image and title.')
+      notify('책 제목과 표지 이미지를 모두 넣어주세요.')
       return
     }
 

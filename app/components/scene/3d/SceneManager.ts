@@ -22,7 +22,7 @@ export interface TileState {
 
 export interface SceneManagerOptions {
   onGizmoStateChange?: (state: GizmoState) => void
-  /** 사용자에게 알릴 메시지 (기본: window.alert) */
+  /** 사용자에게 알릴 메시지 (기본: console.info) */
   onNotice?: (message: string) => void
 }
 
@@ -62,7 +62,7 @@ export class SceneManager {
 
   constructor(container: HTMLElement, options: SceneManagerOptions = {}) {
     this.container = container
-    this.notify = options.onNotice ?? ((message) => window.alert(message))
+    this.notify = options.onNotice ?? ((message) => console.info(message))
 
     // 렌더러
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', alpha: true })

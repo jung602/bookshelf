@@ -5,10 +5,11 @@ import ThreeScene from './ThreeScene'
 import ControlsContainer from './3d/controls/ControlsContainer'
 import type { SceneManager } from './3d/SceneManager'
 import { useResponsiveDevice } from '../../hooks/useResponsiveDevice'
+import { NoticeProvider } from './Notice'
 
 const COLLAPSED_CONTROLS_HEIGHT = 36
 
-const Scene = () => {
+const SceneLayout = () => {
   const { isMobile, width, height } = useResponsiveDevice()
   const [sceneManager, setSceneManager] = useState<SceneManager | null>(null)
   const [isCollapsed, setIsCollapsed] = useState(false)
@@ -65,5 +66,11 @@ const Scene = () => {
     </div>
   )
 }
+
+const Scene = () => (
+  <NoticeProvider>
+    <SceneLayout />
+  </NoticeProvider>
+)
 
 export default Scene

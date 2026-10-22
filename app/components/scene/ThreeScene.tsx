@@ -5,6 +5,7 @@ import { SceneManager } from './3d/SceneManager'
 import type { GizmoState } from './3d/managers'
 import ModelGizmo from './ModelGizmo'
 import { useResponsiveScene } from '../../hooks/useResponsiveScene'
+import { useNotice } from './Notice'
 
 interface ThreeSceneProps {
   onSceneManagerReady: (sceneManager: SceneManager | null) => void
@@ -17,6 +18,9 @@ export default function ThreeScene({ onSceneManagerReady }: ThreeSceneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [sceneManager, setSceneManager] = useState<SceneManager | null>(null)
   const [gizmo, setGizmo] = useState<GizmoState>(HIDDEN_GIZMO)
+  const notify = useNotice()
+  const notifyRef = useRef(notify)
+  notifyRef.current = notify
 
   // 마운트 시 생성, 언마운트 시 정리 (StrictMode의 이중 마운트에서도 안전)
   useEffect(() => {
@@ -25,7 +29,10 @@ export default function ThreeScene({ onSceneManagerReady }: ThreeSceneProps) {
 
     let manager: SceneManager
     try {
-      manager = new SceneManager(container, { onGizmoStateChange: setGizmo })
+      manager = new SceneManager(container, {
+        onGizmoStateChange: setGizmo,
+        onNotice: (message) => notifyRef.current(message),
+      })
     } catch (error) {
       console.error('ThreeScene: Failed to initialize SceneManager:', error)
       return

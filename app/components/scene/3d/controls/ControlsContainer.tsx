@@ -9,6 +9,7 @@ import ModelAddControl from './panels/ModelAddControl'
 import CollectionAddControl from './panels/CollectionAddControl'
 import TileDesignControl from './panels/TileDesignControl'
 import { createBook, createModel, type BookConfig, type ModelMetadata } from '../objects'
+import { useNotice } from '../../Notice'
 
 type MenuId = 'floor' | 'models' | 'layers' | 'settings'
 
@@ -28,7 +29,9 @@ interface ControlsContainerProps {
   onToggleBoundingBoxes: () => void
 }
 
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+/** 배치 규칙 에러는 그대로, 파일 로드 실패 등은 알기 쉬운 문장으로 */
+const errorMessage = (error: unknown) =>
+  error instanceof Error && error.message ? error.message : '모델 파일을 불러오지 못했습니다. 잠시 후 다시 시도해주세요.'
 
 export default function ControlsContainer({
   sceneManager,
@@ -39,6 +42,7 @@ export default function ControlsContainer({
   onToggleBoundingBoxes,
 }: ControlsContainerProps) {
   const [selectedMenu, setSelectedMenu] = useState<MenuId | null>(null)
+  const notify = useNotice()
 
   // 같은 메뉴를 다시 누르면 닫는다
   const handleMenuSelect = (menuId: string) => {
@@ -51,7 +55,7 @@ export default function ControlsContainer({
       await sceneManager.addModel(createModel(modelId))
     } catch (error) {
       console.error('모델 추가 실패:', error)
-      alert(`모델 추가에 실패했습니다: ${errorMessage(error)}`)
+      notify(errorMessage(error))
     }
   }
 
@@ -61,7 +65,7 @@ export default function ControlsContainer({
       await sceneManager.addModel(createBook(config))
     } catch (error) {
       console.error('책 생성 실패:', error)
-      alert(`책 생성에 실패했습니다: ${errorMessage(error)}`)
+      notify(`책을 만들지 못했습니다. ${errorMessage(error)}`)
     }
   }
 

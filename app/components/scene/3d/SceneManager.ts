@@ -31,16 +31,6 @@ const COLORS = { wall: '#F3F4F6', floor: '#E5E6EA' }
 const CAMERA_TARGET = new THREE.Vector3(0, 1.5, 0) // 벽 높이(3)의 중간
 const MOBILE_BREAKPOINT = 450
 
-const WBMP_DEFAULTS: WBMPParams = {
-  ditherStrength: 0.8, // 디더링 강도
-  ditherScale: 4, // 디더링 스케일 (큰 블록 느낌)
-  grayLevels: 2, // 그레이스케일 단계 (2 = 순수 흑백)
-  intensity: 1, // 효과 적용 강도
-  normalEdgeStrength: 0.2,
-  depthEdgeStrength: 1,
-  edgeThreshold: 0.1,
-}
-
 /**
  * three.js 씬 전체(렌더러, 카메라, 조명, 방, 가구, 상호작용, 후처리)를 소유한다.
  * React 쪽에서는 이 클래스의 public 메서드만 사용한다.
@@ -110,7 +100,7 @@ export class SceneManager {
 
     // 후처리
     this.composer = new EffectComposer(this.renderer)
-    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera, { ...WBMP_DEFAULTS })
+    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera)
     this.wbmpPass.renderToScreen = true
     this.composer.addPass(this.wbmpPass)
 
@@ -213,6 +203,11 @@ export class SceneManager {
   /** 기즈모를 닫는다 (선택 해제) */
   public clearSelection(): void {
     this.interactionManager.clearSelection()
+  }
+
+  /** 렌더 스타일/후처리 파라미터 변경 (예: { style: 'classic' }) */
+  public setRenderParams(params: Partial<WBMPParams>): void {
+    this.wbmpPass.updateParams(params)
   }
 
   public toggleBoundingBoxVisualization(): boolean {

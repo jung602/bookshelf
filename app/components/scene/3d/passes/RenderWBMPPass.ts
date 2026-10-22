@@ -5,9 +5,10 @@ import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js'
  * 렌더 스타일
  * - print: 목판/동판화 느낌. 흰 종이 위에 면 방향을 따라 흐르는 각인 선, 톤에 따라 굵어지는 선, 먹이 고르지 않은 검은 면
  * - brutal: 점·선·흑백 텍스처 1비트 스타일 (하프톤 도트 → 사선 해칭 → 크로스해칭 → 먹)
+ * - riso: 리소그래프 인쇄 느낌. 형광 핑크·블루 두 별색 하프톤이 종이 위에 겹치고(곱하기), 판이 살짝 어긋나며 잉크가 고르지 않게 묻는다
  * - classic: 기존 스타일 (Bayer 도트 + 수평선, 얇은 외곽선, 책은 원본 컬러)
  */
-export type RenderStyle = 'classic' | 'brutal' | 'print'
+export type RenderStyle = 'classic' | 'brutal' | 'print' | 'riso'
 
 export interface WBMPParams {
   style: RenderStyle
@@ -34,10 +35,16 @@ export interface WBMPParams {
   paperBackground: boolean
   /** 톤 계산 전 밝기 배율 (다크 모드처럼 조명이 어두울 때 올린다) */
   exposure: number
+  // riso
+  inkA: [number, number, number] // 첫 번째 별색 (중간톤·면) - 기본 형광 핑크
+  inkB: [number, number, number] // 두 번째 별색 (어두운 톤·외곽선) - 기본 블루
+  paperColor: [number, number, number]
+  misregistration: number // 두 판이 어긋나는 거리 (px)
+  halftoneSize: number // 망점 셀 크기 (px)
 }
 
 export const DEFAULT_WBMP_PARAMS: WBMPParams = {
-  style: 'print',
+  style: 'riso',
   ditherStrength: 0.8,
   ditherScale: 4,
   grayLevels: 2,
@@ -55,9 +62,14 @@ export const DEFAULT_WBMP_PARAMS: WBMPParams = {
   inkTexture: 0.35,
   paperBackground: true,
   exposure: 1,
+  inkA: [1.0, 0.28, 0.69], // Riso Fluorescent Pink (#FF48B0)
+  inkB: [0.0, 0.47, 0.75], // Riso Blue (#0078BF)
+  paperColor: [0.985, 0.975, 0.955],
+  misregistration: 2.5,
+  halftoneSize: 5,
 }
 
-const STYLE_INDEX: Record<RenderStyle, number> = { classic: 0, brutal: 1, print: 2 }
+const STYLE_INDEX: Record<RenderStyle, number> = { classic: 0, brutal: 1, print: 2, riso: 3 }
 
 function createTarget(width: number, height: number, format: THREE.PixelFormat = THREE.RGBAFormat): THREE.WebGLRenderTarget {
   const target = new THREE.WebGLRenderTarget(width, height, {
@@ -172,6 +184,11 @@ export class RenderWBMPPass extends Pass {
     u.inkTexture.value = p.inkTexture
     u.paperBackground.value = p.paperBackground
     u.exposure.value = p.exposure
+    u.inkA.value.set(...p.inkA)
+    u.inkB.value.set(...p.inkB)
+    u.paperColor.value.set(...p.paperColor)
+    u.misregistration.value = p.misregistration
+    u.halftoneSize.value = p.halftoneSize
 
     if (this.renderToScreen) {
       renderer.setRenderTarget(null)
@@ -239,6 +256,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       inkTexture: { value: 0.35 },
       paperBackground: { value: true },
       exposure: { value: 1 },
+      inkA: { value: new THREE.Vector3() },
+      inkB: { value: new THREE.Vector3() },
+      paperColor: { value: new THREE.Vector3(1, 1, 1) },
+      misregistration: { value: 2.5 },
+      halftoneSize: { value: 5 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -271,6 +293,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       uniform float inkTexture;
       uniform bool paperBackground;
       uniform float exposure;
+      uniform vec3 inkA;
+      uniform vec3 inkB;
+      uniform vec3 paperColor;
+      uniform float misregistration;
+      uniform float halftoneSize;
       varying vec2 vUv;
 
       float toGray(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -490,10 +517,69 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         return vec4(vec3(1.0 - ink), 1.0);
       }
 
+      // =====================================================================
+      // riso: 리소그래프 (두 별색 하프톤 겹침)
+      // =====================================================================
+
+      // 각도 angle로 돌린 격자의 원형 망점. 잉크 양(0-1)이 클수록 점이 커지다 서로 붙는다.
+      float risoDot(vec2 p, float ink, float angle) {
+        if (ink < 0.02) return 0.0; // 잉크가 없는 곳에 거칠기 때문에 점이 찍히지 않도록
+        float c = cos(angle), s = sin(angle);
+        vec2 r = mat2(c, -s, s, c) * p / halftoneSize;
+        vec2 cell = fract(r) - 0.5;
+        // 망점 가장자리를 그레인으로 거칠게
+        float rough = (hash(floor(p)) - 0.5) * 0.12;
+        return step(length(cell) + rough, sqrt(clamp(ink, 0.0, 1.0)) * 0.72);
+      }
+
+      // 드럼 잉크 농도 얼룩: 넓게 번진 진하고 옅은 부분 + 잉크가 빠진 작은 반점
+      float inkCoverage(vec2 p, float seed) {
+        float blotch = mix(0.78, 1.0, valueNoise(p * 0.012 + seed));
+        float dropout = step(0.93, valueNoise(p * 0.6 + seed * 7.0)) * step(0.5, hash(p + seed));
+        return blotch * (1.0 - dropout);
+      }
+
+      // 화면 위치 uv에서 두 판에 들어갈 잉크 양 (A: 면/중간톤, B: 어두운 톤)
+      vec2 risoSeparation(vec2 uv) {
+        vec4 t = texture2D(tDiffuse, uv);
+        if (t.a < 0.01) return vec2(0.0);
+        vec3 c = t.rgb;
+        float lum = clamp((toGray(c) - 0.55) * contrast * 1.4 + 0.55, 0.0, 1.0);
+        float dark = 1.0 - lum;
+        float warm = clamp(c.r - c.b, 0.0, 1.0);
+        float cool = clamp(c.b - c.r, 0.0, 1.0);
+        float a = clamp(dark * 0.85 + 0.08 + warm * 0.6 - cool * 0.3, 0.0, 1.0); // 핑크: 거의 모든 면에 옅게
+        float b = clamp(smoothstep(0.35, 0.95, dark) + cool * 0.5, 0.0, 1.0);      // 블루: 그늘과 차가운 색
+        return vec2(a, b);
+      }
+
+      vec4 risoStyle(vec4 texel, bool isBook) {
+        vec2 p = floor(vUv * resolution.xy);
+        float outline = printOutline(p);
+        if (isBook && preserveBookColor && texel.a > 0.01) return vec4(outline > 0.5 ? inkB : texel.rgb, 1.0);
+
+        // 판 어긋남: 핑크 판을 살짝 밀어서 찍는다
+        vec2 shift = vec2(misregistration, -misregistration * 0.6) * resolution.zw;
+        float a = risoSeparation(vUv + shift).x;
+        float b = risoSeparation(vUv).y;
+
+        float coverA = risoDot(p + vec2(misregistration, -misregistration * 0.6), a, 0.2618) * inkCoverage(p, 1.0); // 15도
+        float coverB = max(risoDot(p, b, 1.309), outline) * inkCoverage(p, 5.0);                                     // 75도
+
+        // 종이 위에 잉크를 곱하기로 겹침 (겹친 곳은 진한 보라)
+        vec3 color = paperColor;
+        color *= mix(vec3(1.0), inkA, coverA);
+        color *= mix(vec3(1.0), inkB, coverB);
+        // 종이 결
+        color *= 1.0 - (hash(p * 0.5 + 11.0) - 0.5) * 0.04;
+        return vec4(color, paperBackground ? 1.0 : max(texel.a, max(coverA, coverB)));
+      }
+
       void main() {
         vec4 texel = texture2D(tDiffuse, vUv);
         bool isBook = texture2D(tMask, vUv).r > 0.5;
-        if (uStyle == 2) gl_FragColor = printStyle(texel, isBook);
+        if (uStyle == 3) gl_FragColor = risoStyle(texel, isBook);
+        else if (uStyle == 2) gl_FragColor = printStyle(texel, isBook);
         else if (uStyle == 1) gl_FragColor = brutalStyle(texel, isBook);
         else gl_FragColor = classicStyle(texel, isBook);
       }

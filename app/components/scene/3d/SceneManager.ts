@@ -30,6 +30,7 @@ export interface SceneManagerOptions {
 const COLORS = { wall: '#F3F4F6', floor: '#E5E6EA' }
 const CAMERA_TARGET = new THREE.Vector3(0, 1.5, 0) // 벽 높이(3)의 중간
 const MOBILE_BREAKPOINT = 450
+const DARK_MODE_EXPOSURE = 2.4
 
 /**
  * three.js 씬 전체(렌더러, 카메라, 조명, 방, 가구, 상호작용, 후처리)를 소유한다.
@@ -100,7 +101,9 @@ export class SceneManager {
 
     // 후처리
     this.composer = new EffectComposer(this.renderer)
-    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera)
+    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera, {
+      exposure: isDarkMode ? DARK_MODE_EXPOSURE : 1,
+    })
     this.wbmpPass.renderToScreen = true
     this.composer.addPass(this.wbmpPass)
 
@@ -220,6 +223,8 @@ export class SceneManager {
 
   public setDarkMode(isDarkMode: boolean): void {
     this.lights.setDarkMode(isDarkMode)
+    // 다크 모드 조명은 어두우므로 판화 톤 계산 전에 밝기를 올린다
+    this.wbmpPass.updateParams({ exposure: isDarkMode ? DARK_MODE_EXPOSURE : 1 })
     this.modelManager.setDarkMode(isDarkMode)
   }
 

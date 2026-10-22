@@ -3,10 +3,11 @@ import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js'
 
 /**
  * 렌더 스타일
+ * - print: 목판/동판화 느낌. 흰 종이 위에 면 방향을 따라 흐르는 각인 선, 톤에 따라 굵어지는 선, 먹이 고르지 않은 검은 면
+ * - brutal: 점·선·흑백 텍스처 1비트 스타일 (하프톤 도트 → 사선 해칭 → 크로스해칭 → 먹)
  * - classic: 기존 스타일 (Bayer 도트 + 수평선, 얇은 외곽선, 책은 원본 컬러)
- * - brutal: 점·선·흑백 텍스처만으로 된 1비트 스타일 (하프톤 도트 → 사선 해칭 → 크로스해칭 → 먹, 굵은 외곽선, 종이 그레인)
  */
-export type RenderStyle = 'classic' | 'brutal'
+export type RenderStyle = 'classic' | 'brutal' | 'print'
 
 export interface WBMPParams {
   style: RenderStyle
@@ -23,12 +24,20 @@ export interface WBMPParams {
   outlineWidth: number // 외곽선 두께 (px)
   grain: number // 종이 그레인 세기 (0-1)
   contrast: number // 톤 대비 (1 = 그대로)
-  /** true면 brutal에서도 책 표지는 컬러 유지 */
+  /** true면 brutal/print에서도 책 표지는 컬러 유지 */
   preserveBookColor: boolean
+  // print
+  lineSpacing: number // 각인 선 간격 (px)
+  wobble: number // 선이 흔들리는 정도 (0-1)
+  inkTexture: number // 검은 면에 먹이 덜 묻은 흰 반점 정도 (0-1)
+  /** 배경을 투명 대신 종이(흰색)로 채운다 */
+  paperBackground: boolean
+  /** 톤 계산 전 밝기 배율 (다크 모드처럼 조명이 어두울 때 올린다) */
+  exposure: number
 }
 
 export const DEFAULT_WBMP_PARAMS: WBMPParams = {
-  style: 'brutal',
+  style: 'print',
   ditherStrength: 0.8,
   ditherScale: 4,
   grayLevels: 2,
@@ -41,9 +50,14 @@ export const DEFAULT_WBMP_PARAMS: WBMPParams = {
   grain: 0.06,
   contrast: 1.1,
   preserveBookColor: false,
+  lineSpacing: 6,
+  wobble: 0.6,
+  inkTexture: 0.35,
+  paperBackground: true,
+  exposure: 1,
 }
 
-const STYLE_INDEX: Record<RenderStyle, number> = { classic: 0, brutal: 1 }
+const STYLE_INDEX: Record<RenderStyle, number> = { classic: 0, brutal: 1, print: 2 }
 
 function createTarget(width: number, height: number, format: THREE.PixelFormat = THREE.RGBAFormat): THREE.WebGLRenderTarget {
   const target = new THREE.WebGLRenderTarget(width, height, {
@@ -153,6 +167,11 @@ export class RenderWBMPPass extends Pass {
     u.grain.value = p.grain
     u.contrast.value = p.contrast
     u.preserveBookColor.value = p.preserveBookColor
+    u.lineSpacing.value = p.lineSpacing
+    u.wobble.value = p.wobble
+    u.inkTexture.value = p.inkTexture
+    u.paperBackground.value = p.paperBackground
+    u.exposure.value = p.exposure
 
     if (this.renderToScreen) {
       renderer.setRenderTarget(null)
@@ -215,6 +234,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       grain: { value: 0 },
       contrast: { value: 1 },
       preserveBookColor: { value: false },
+      lineSpacing: { value: 5 },
+      wobble: { value: 0.6 },
+      inkTexture: { value: 0.35 },
+      paperBackground: { value: true },
+      exposure: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -242,6 +266,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       uniform float grain;
       uniform float contrast;
       uniform bool preserveBookColor;
+      uniform float lineSpacing;
+      uniform float wobble;
+      uniform float inkTexture;
+      uniform bool paperBackground;
+      uniform float exposure;
       varying vec2 vUv;
 
       float toGray(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -381,10 +410,92 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         return vec4(vec3(1.0 - ink), texel.a);
       }
 
+
+      // =====================================================================
+      // print: 목판 / 동판화
+      // =====================================================================
+
+      float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
+
+      // 면의 방향(뷰 공간 노멀)에 따라 각인 방향을 고른다. 같은 면은 같은 결을 갖는다.
+      vec2 strokeDirection(vec3 n) {
+        float a = atan(n.y, n.x);
+        a = floor(a / 0.7854 + 0.5) * 0.7854; // 45도 단위로 스냅
+        a += 1.5708 + 0.35;                    // 노멀에 수직 + 살짝 기울임
+        return vec2(cos(a), sin(a));
+      }
+
+      // 칼로 판 선: 중심선에서의 거리로 굵기를 정한다. width(0-1)가 클수록 굵음.
+      float engravedLine(vec2 p, vec2 dir, float width, float spacing) {
+        float wave = (valueNoise(p * 0.035) - 0.5) * wobble * spacing * 1.6
+                   + (valueNoise(p * 0.18) - 0.5) * wobble * 0.8;
+        float v = (dot(p, vec2(-dir.y, dir.x)) + wave) / spacing;
+        float d = abs(fract(v) - 0.5) * 2.0; // 0 = 선 중심, 1 = 선 사이
+        // 선 굵기 자체도 조금씩 떨리게 (칼자국)
+        float jitter = (valueNoise(p * 0.12 + 17.0) - 0.5) * 0.12;
+        return step(d, width + jitter);
+      }
+
+      float printInk(float tone, vec2 p, vec3 n) {
+        vec2 dir = strokeDirection(n);
+        if (tone < 0.05) return 0.0;                        // 종이 (하이라이트)
+        if (tone < 0.62) {                                  // 선 굵기로 톤 표현
+          float w = smoothstep(0.05, 0.62, tone);
+          float ink = engravedLine(p, dir, mix(0.22, 0.72, w), lineSpacing);
+          // 어두운 쪽은 교차선 추가
+          if (tone > 0.4) ink = max(ink, engravedLine(p, vec2(dir.y, -dir.x), mix(0.15, 0.4, (tone - 0.4) / 0.22), lineSpacing * 1.2));
+          return ink;
+        }
+        // 검은 면: 흰 각인 선을 가늘게 남기고, 먹이 덜 묻은 반점
+        float carve = engravedLine(p, dir, mix(0.2, 0.0, smoothstep(0.62, 0.9, tone)), lineSpacing * 1.5);
+        float speck = step(1.0 - inkTexture * 0.25, valueNoise(p * 0.9 + 3.0)) * step(0.6, hash(p));
+        return 1.0 - max(carve, speck);
+      }
+
+      // 굵기가 들쭉날쭉한 외곽선 (판을 깎은 자국)
+      float printOutline(vec2 p) {
+        float w = outlineWidth * mix(0.7, 1.5, valueNoise(p * 0.08));
+        vec3 n0 = sampleNormal(vec2(0.0));
+        float d0 = sampleDepth(vec2(0.0));
+        float depthEdge = 0.0;
+        float normalEdge = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float a = float(i) * 0.785398;
+          vec2 o = vec2(cos(a), sin(a)) * w;
+          depthEdge = max(depthEdge, sampleDepth(o) - d0);
+          normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
+        }
+        return max(step(0.00025 / max(depthEdgeStrength, 0.001), depthEdge), step(0.35, normalEdge));
+      }
+
+      vec4 printStyle(vec4 texel, bool isBook) {
+        vec2 p = floor(vUv * resolution.xy);
+        vec4 paper = paperBackground ? vec4(1.0) : vec4(1.0, 1.0, 1.0, 0.0);
+        if (texel.a < 0.01) return paper; // 배경: 흰 종이
+
+        float outline = printOutline(p);
+        if (isBook && preserveBookColor) return vec4(outline > 0.5 ? vec3(0.0) : texel.rgb, 1.0);
+
+        vec3 n = normalize(sampleNormal(vec2(0.0)));
+        // 판화는 대비를 더 세게, 중간톤을 어둡게 (먹 덩어리가 생기도록)
+        float gray = clamp((min(toGray(texel.rgb) * exposure, 1.0) - 0.55) * contrast * 1.5 + 0.5, 0.0, 1.0);
+        float tone = pow(1.0 - gray, 0.7);
+        float ink = max(printInk(tone, p, n), outline);
+        return vec4(vec3(1.0 - ink), 1.0);
+      }
+
       void main() {
         vec4 texel = texture2D(tDiffuse, vUv);
         bool isBook = texture2D(tMask, vUv).r > 0.5;
-        gl_FragColor = uStyle == 1 ? brutalStyle(texel, isBook) : classicStyle(texel, isBook);
+        if (uStyle == 2) gl_FragColor = printStyle(texel, isBook);
+        else if (uStyle == 1) gl_FragColor = brutalStyle(texel, isBook);
+        else gl_FragColor = classicStyle(texel, isBook);
       }
     `,
   })

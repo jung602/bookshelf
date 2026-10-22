@@ -1,98 +1,71 @@
 import {
-  useCallback,
-} from "react";
-import {
   getThemeColors,
   CONTROL_TOKENS,
-  getResponsiveGridPadding,
+  GRID_PADDING,
   getControlContainerStyle,
-  getResponsiveGridGap,
+  GRID_GAP,
   TRANSITIONS,
-} from "../utils/cssUtils";
-import { useResponsiveDevice } from "../../../../../hooks/useResponsiveDevice";
+} from '../utils/cssUtils'
+import { useResponsiveDevice } from '../../../../../hooks/useResponsiveDevice'
 
-interface MenuButtonState {
-  id: string;
-  label: string;
-  isActive: boolean;
+interface MenuItem {
+  id: string
+  label: string
+  isActive: boolean
 }
 
 interface MenuBarProps {
-  isDarkMode: boolean;
-  onMenuSelect?: (menuId: string) => void;
-  menuItems?: MenuButtonState[];
-  selectedMenu?: string | null;
+  isDarkMode: boolean
+  onMenuSelect: (menuId: string) => void
+  menuItems: MenuItem[]
 }
 
-export default function MenuBar({
-  isDarkMode,
-  onMenuSelect,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  selectedMenu: _selectedMenu,
-  menuItems = [
-    { id: "menu1", label: "메뉴1", isActive: false },
-    { id: "menu2", label: "메뉴2", isActive: false },
-    { id: "menu3", label: "메뉴3", isActive: false },
-    { id: "menu4", label: "메뉴4", isActive: false },
-  ],
-}: MenuBarProps) {
-  const { isMobile } = useResponsiveDevice();
-  const themeColors = getThemeColors(isDarkMode);
+export default function MenuBar({ isDarkMode, onMenuSelect, menuItems }: MenuBarProps) {
+  const { isMobile } = useResponsiveDevice()
+  const themeColors = getThemeColors(isDarkMode)
 
-  const handleMenuClick = useCallback(
-    (menuId: string) => {
-      if (onMenuSelect) {
-        onMenuSelect(menuId);
-      }
-    },
-    [onMenuSelect],
-  );
-
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const renderMenuButton = (button: MenuButtonState, _index: number) => {
-    const isActive = button.isActive;
-
-    return (
-        <div
-          key={button.id}
-          className={`cursor-pointer ${TRANSITIONS.default} flex items-center justify-center aspect-square`}
-          style={{
-            backgroundColor: isActive ? themeColors.activeBackdrop : CONTROL_TOKENS.color.panel,
-            borderRadius: CONTROL_TOKENS.radius.panel,
-          }}
-          onClick={() => handleMenuClick(button.id)}
-        >
-          <span 
-            className="text-sm font-medium"
-            style={{
-              color: isDarkMode 
-                ? (isActive ? '#ffffff' : '#d1d5db') 
-                : (isActive ? '#111827' : '#6b7280')
-            }}
-          >
-            {button.label}
-          </span>
-        </div>
-    );
-  };
+  const textColor = (isActive: boolean) =>
+    isDarkMode ? (isActive ? '#ffffff' : '#d1d5db') : isActive ? '#111827' : '#6b7280'
 
   return (
-    <div 
-      className={`${isMobile ? 'w-full h-full' : ''}`}
-      style={{ 
+    <div
+      className={isMobile ? 'w-full h-full' : ''}
+      style={{
         ...getControlContainerStyle(isMobile),
         backgroundColor: themeColors.outerContainer,
         height: isMobile ? '100%' : 'auto',
       }}
     >
-      <div 
-        className={`
-          ${getResponsiveGridPadding(isMobile)} grid h-auto ${getResponsiveGridGap(isMobile)}
-          ${isMobile ? 'grid-cols-2 grid-rows-2' : 'grid-cols-4 grid-rows-1'}
-        `}
+      <div
+        className={`${GRID_PADDING} grid h-auto ${GRID_GAP} ${
+          isMobile ? 'grid-cols-2 grid-rows-2' : 'grid-cols-4 grid-rows-1'
+        }`}
       >
-        {menuItems.map((button, index) => renderMenuButton(button, index))}
+        {menuItems.map((item) => (
+          <div
+            key={item.id}
+            role="button"
+            tabIndex={0}
+            aria-pressed={item.isActive}
+            className={`cursor-pointer ${TRANSITIONS.default} flex items-center justify-center aspect-square`}
+            style={{
+              backgroundColor: item.isActive ? themeColors.activeBackdrop : CONTROL_TOKENS.color.panel,
+              borderRadius: CONTROL_TOKENS.radius.panel,
+            }}
+            onClick={() => onMenuSelect(item.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                onMenuSelect(item.id)
+              }
+            }}
+          >
+            <span className="text-sm font-medium" style={{ color: textColor(item.isActive) }}>
+              {item.label}
+            </span>
+          </div>
+        ))}
       </div>
     </div>
-  );
-} 
+  )
+}

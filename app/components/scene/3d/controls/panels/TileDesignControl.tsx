@@ -8,11 +8,12 @@ import {
   getControlContainerStyle,
 } from '../utils/cssUtils'
 import { useResponsiveDevice } from '../../../../../hooks/useResponsiveDevice'
-import { SceneManager } from '../../SceneManager'
+import type { SceneManager } from '../../SceneManager'
+import { DEFAULT_FLOOR_TEXTURE } from '../../../../../lib/paths'
 
 interface TileDesignControlProps {
   isDarkMode?: boolean
-  sceneManager?: SceneManager
+  sceneManager: SceneManager | null
 }
 
 // 타일 디자인 카테고리 타입
@@ -37,9 +38,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
   const [activeCategory, setActiveCategory] = useState<TileCategory>('floor')
   
   // 기본 타일 이미지 (앱 내 기본 타일 사용)
-  const defaultFloorPattern = process.env.NODE_ENV === 'production' 
-    ? '/bookshelf/ui/BasicTile.png' 
-    : '/ui/BasicTile.png'
+  const defaultFloorPattern = DEFAULT_FLOOR_TEXTURE
   
   // 각 카테고리별 이미지와 배수 상태
   const [floorImage, setFloorImage] = useState<string | null>(defaultFloorPattern)
@@ -96,8 +95,8 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
             const sy = (img.height - cropSize) / 2
 
             // 고해상도 이미지를 줄일 때 품질 향상을 위한 설정
-            ;(ctx as any).imageSmoothingEnabled = true
-            ;(ctx as any).imageSmoothingQuality = 'high'
+            ctx.imageSmoothingEnabled = true
+            ctx.imageSmoothingQuality = 'high'
 
             ctx.clearRect(0, 0, TARGET, TARGET)
             ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, TARGET, TARGET)

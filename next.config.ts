@@ -1,35 +1,23 @@
 import type { NextConfig } from "next";
 
-// GitHub Pages 여부 확인 (더 간단한 조건)
-const isGitHubPages = process.env.NODE_ENV === 'production';
+// GitHub Pages(jung602.github.io/bookshelf)로 정적 배포할 때만 basePath를 붙인다.
+const isGitHubPages = process.env.NODE_ENV === "production";
+const BASE_PATH = isGitHubPages ? "/bookshelf" : "";
 
-/** @type {import('next').NextConfig} */
 const nextConfig: NextConfig = {
-  // GitHub Pages 설정
-  ...(isGitHubPages ? {
-    output: 'export',
-    trailingSlash: true,
-    basePath: '/bookshelf',
-    assetPrefix: '/bookshelf/',
-    images: {
-      unoptimized: true
-    }
-  } : {}),
-  webpack: (config) => {
-    // 캔버스 지원 설정 추가
-    config.externals.push({
-      canvas: 'canvas',
-    });
-
-    // WebGPU 관련 future 플래그 설정
-    config.experiments = {
-      ...config.experiments,
-      asyncWebAssembly: true,
-      topLevelAwait: true,
-    };
-
-    return config;
+  // 클라이언트 코드에서 public/ 에셋 경로를 만들 때 사용 (app/lib/paths.ts)
+  env: {
+    NEXT_PUBLIC_BASE_PATH: BASE_PATH,
   },
+  ...(isGitHubPages
+    ? {
+        output: "export",
+        trailingSlash: true,
+        basePath: BASE_PATH,
+        assetPrefix: `${BASE_PATH}/`,
+        images: { unoptimized: true },
+      }
+    : {}),
 };
 
 export default nextConfig;

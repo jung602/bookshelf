@@ -14,7 +14,7 @@
 html, body, * {
   margin: 0;
   padding: 0;
-  cursor: url('/cursors/default.svg') 2 2, auto !important;
+  cursor: url('./assets/cursors/default.svg') 2 2, auto !important;
 }
 /* 클릭 가능한 요소들에 포인터 커서 적용 */
 a, 
@@ -26,7 +26,7 @@ select,
 [onclick], 
 [role="button"], 
 .cursor-pointer {
-  cursor: url('/cursors/pointer.svg') 12 2, pointer !important;
+  cursor: url('./assets/cursors/pointer.svg') 12 2, pointer !important;
 }
 
 /* Controls 관련 모든 요소에 포인터 커서 적용 */
@@ -39,7 +39,7 @@ input[type="range"],
 [class*="icon"],
 [data-color-type],
 [style*="cursor: pointer"] {
-  cursor: url('/cursors/pointer.svg') 12 2, pointer !important;
+  cursor: url('./assets/cursors/pointer.svg') 12 2, pointer !important;
 }
 
 @custom-variant dark (&:is(.dark *));

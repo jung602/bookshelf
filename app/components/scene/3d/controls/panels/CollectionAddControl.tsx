@@ -1,9 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import type { BookConfig } from '../../objects'
 
 interface CollectionAddControlProps {
-  onBookCreate: (imageUrl: string, thickness: number, aspectRatio: number, title: string) => void
+  onBookCreate: (config: BookConfig) => void
 }
 
 export default function CollectionAddControl({ onBookCreate }: CollectionAddControlProps) {
@@ -26,8 +27,9 @@ export default function CollectionAddControl({ onBookCreate }: CollectionAddCont
       return
     }
 
+    // object URL은 책 모델이 텍스처를 읽은 뒤 해제한다
     const imageUrl = URL.createObjectURL(imageFile)
-    onBookCreate(imageUrl, bookThickness, bookAspectRatio, bookTitle)
+    onBookCreate({ imageUrl, thickness: bookThickness, aspectRatio: bookAspectRatio, title: bookTitle.trim() })
     
     // 리셋
     setShowBookCreator(false)

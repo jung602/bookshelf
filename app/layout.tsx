@@ -2,8 +2,8 @@ import "./globals.css";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "3D 큐브 데모",
-  description: "R3F와 WebGPU를 사용한 3D 큐브 데모",
+  title: "Bookshelf",
+  description: "도트 스타일로 렌더링되는 3D 방 꾸미기",
 };
 
 export default function RootLayout({

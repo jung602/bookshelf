@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { BaseModel, ModelPosition, ModelScale, ModelRotation } from './BaseModel'
+import { BaseModel, type ModelPosition, type ModelScale, type ModelRotation } from './BaseModel'
 
 export interface BookConfig {
   imageUrl: string
@@ -10,7 +10,6 @@ export interface BookConfig {
 
 export class Book extends BaseModel {
   private config: BookConfig
-  private bookMesh!: THREE.Mesh
 
   constructor(
     config: BookConfig,
@@ -23,18 +22,8 @@ export class Book extends BaseModel {
     this.config = config
   }
 
-  public async load(): Promise<void> {
-    try {
-      await this.createBookModel()
-      this.applyTransforms()
-      // 콜라이더는 더 이상 사용하지 않음
-      this.isLoaded = true
-      
-
-    } catch (error) {
-      console.error('Failed to load Book:', error)
-      throw error
-    }
+  protected async createObject(): Promise<THREE.Group> {
+    return this.createBookModel()
   }
 
   private extractDominantColor(texture: THREE.Texture): THREE.Color {
@@ -153,24 +142,11 @@ export class Book extends BaseModel {
     return texture
   }
 
-  private async createBookModel(): Promise<void> {
-    // 이미지 텍스처 로드
-    const textureLoader = new THREE.TextureLoader()
-    const texture = await new Promise<THREE.Texture>((resolve, reject) => {
-      textureLoader.load(
-        this.config.imageUrl,
-        (loadedTexture) => {
-          // 이미지가 완전히 로드된 후 색상 추출
-          if (loadedTexture.image && loadedTexture.image.complete) {
-            resolve(loadedTexture)
-          } else {
-            loadedTexture.image.onload = () => resolve(loadedTexture)
-          }
-        },
-        undefined,
-        reject
-      )
-    })
+  private async createBookModel(): Promise<THREE.Group> {
+    // 이미지 텍스처 로드 (TextureLoader는 이미지 디코딩이 끝난 뒤 resolve)
+    const texture = await new THREE.TextureLoader().loadAsync(this.config.imageUrl)
+    // 업로드한 파일의 object URL은 텍스처로 읽은 뒤 더 필요 없음
+    if (this.config.imageUrl.startsWith('blob:')) URL.revokeObjectURL(this.config.imageUrl)
 
     // 이미지에서 주요 색상 추출
     const dominantColor = this.extractDominantColor(texture)
@@ -196,25 +172,15 @@ export class Book extends BaseModel {
       new THREE.MeshLambertMaterial({ color: 0xffffff }), // 뒷면 (흰색으로 변경)
     ]
 
-    // 메시 생성
-    this.bookMesh = new THREE.Mesh(geometry, materials)
-    
-    // 책 객체 마킹 (디더링 제외 및 엣지만 적용을 위해)
-    this.bookMesh.userData.isBook = true
-    
-    // 그룹 생성 및 메시 추가
-    this.model = new THREE.Group()
-    this.model.add(this.bookMesh)
+    // 메시 생성 (책 객체 마킹: 후처리에서 디더링 제외하고 엣지만 적용)
+    const bookMesh = new THREE.Mesh(geometry, materials)
+    bookMesh.userData.isBook = true
+    // BoxGeometry는 중심이 원점이므로 책 바닥이 Y=0에 오도록 depth/2만큼 올린다
+    bookMesh.position.y = depth / 2
 
-    // 책의 바닥면이 Y=0에 오도록 위치 조정
-    // BoxGeometry는 중심이 원점이므로, 책의 바닥이 Y=0에 오려면 depth/2만큼 위로 올려야 함
-    this.bookMesh.position.y = depth / 2
-  }
-
-
-  protected setupModel(): void {
-    // 커스텀 바운딩박스 대신 실제 메시의 바운딩박스를 사용
-    // calculateBoundingBox가 실제 메시의 바운딩박스를 직접 계산함
+    const group = new THREE.Group()
+    group.add(bookMesh)
+    return group
   }
 
   public update(): void {

@@ -1,230 +1,113 @@
 'use client'
 
 import { useState } from 'react'
-import { SceneManager, RoomParams } from '../SceneManager'
+import type { SceneManager } from '../SceneManager'
 import FloorTileControl from './panels/FloorTileControl'
 import TopBar from './navigation/TopBar'
 import MenuBar from './navigation/MenuBar'
 import ModelAddControl from './panels/ModelAddControl'
 import CollectionAddControl from './panels/CollectionAddControl'
 import TileDesignControl from './panels/TileDesignControl'
-import { getModelClass } from '../objects'
+import { createBook, createModel, type BookConfig, type ModelMetadata } from '../objects'
+
+type MenuId = 'floor' | 'models' | 'layers' | 'settings'
+
+const MENU_ITEMS: { id: MenuId; label: string }[] = [
+  { id: 'floor', label: 'Floor' },
+  { id: 'models', label: 'Furniture' },
+  { id: 'layers', label: 'Collection' },
+  { id: 'settings', label: 'Tiles' },
+]
 
 interface ControlsContainerProps {
   sceneManager: SceneManager | null
-  roomParams: RoomParams
-  onRoomParamsChange: (params: RoomParams) => void
   isDarkMode: boolean
   isMobile: boolean
   isCollapsed: boolean
   onToggleCollapse: () => void
+  showBoundingBoxes: boolean
+  onToggleBoundingBoxes: () => void
 }
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export default function ControlsContainer({
   sceneManager,
-  roomParams,
-  onRoomParamsChange,
   isDarkMode,
   isMobile,
   isCollapsed,
-  onToggleCollapse
+  onToggleCollapse,
+  showBoundingBoxes,
+  onToggleBoundingBoxes,
 }: ControlsContainerProps) {
+  const [selectedMenu, setSelectedMenu] = useState<MenuId | null>(null)
 
-  // 바닥 그리드 변경 핸들러
-  const handleFloorGridChange = (grid: boolean[][]) => {
-    const newParams = { ...roomParams, customGrid: grid }
-    onRoomParamsChange(newParams)
-  }
-
-  // 선택된 메뉴 상태 관리
-  const [selectedMenu, setSelectedMenu] = useState<string | null>(null)
-  
-  // 바운딩박스 표시 상태 관리 (사용하지 않음)
-  // const [showBoundingBoxes, setShowBoundingBoxes] = useState(false)
-
-  // 메뉴 선택 핸들러
+  // 같은 메뉴를 다시 누르면 닫는다
   const handleMenuSelect = (menuId: string) => {
-
-    // 같은 메뉴를 다시 클릭하면 닫기, 다른 메뉴 클릭하면 전환
-    setSelectedMenu((prevSelected: string | null) => prevSelected === menuId ? null : menuId)
+    setSelectedMenu((prev) => (prev === menuId ? null : (menuId as MenuId)))
   }
 
-  // 뒤로가기 핸들러 (메뉴로 돌아가기)
-  const handleGoBack = () => {
-    setSelectedMenu(null)
-  }
-
-  // 모델 관련 핸들러들
-  const handleModelAdd = async (modelType: string) => {
-
-    if (!sceneManager) {
-      console.error('SceneManager가 없습니다.')
-      return
-    }
-
+  const handleModelAdd = async (modelId: ModelMetadata['id']) => {
+    if (!sceneManager) return
     try {
-      const modelManager = sceneManager.getModelManager()
-      
-      // 일반 모델들 (chair, stool, floorlamp)
-      const ModelClass = getModelClass(modelType)
-      if (!ModelClass) {
-        console.error('모델 클래스를 찾을 수 없습니다:', modelType)
-        return
-      }
-
-      // 모델 인스턴스 생성 (각 모델의 기본값 사용)
-      const modelInstance = new ModelClass(
-        { x: 0, y: 0, z: 0 }, // 위치
-        undefined, // 스케일 - 각 모델의 기본값 사용
-        undefined  // 회전 - 각 모델의 기본값 사용
-      )
-
-      // 모델 매니저를 통해 추가
-      await modelManager.addModel(modelInstance)
-
+      await sceneManager.addModel(createModel(modelId))
     } catch (error) {
       console.error('모델 추가 실패:', error)
-      alert(`모델 추가에 실패했습니다: ${error}`)
+      alert(`모델 추가에 실패했습니다: ${errorMessage(error)}`)
     }
   }
 
-  const handleBookCreate = async (imageUrl: string, thickness: number, aspectRatio: number, title: string) => {
-
-    if (!sceneManager) {
-      console.error('SceneManager가 없습니다.')
-      return
-    }
-
+  const handleBookCreate = async (config: BookConfig) => {
+    if (!sceneManager) return
     try {
-      const modelManager = sceneManager.getModelManager()
-      const BookClass = getModelClass('book')
-      
-      if (!BookClass) {
-        console.error('Book 클래스를 찾을 수 없습니다.')
-        return
-      }
-
-      // 책 인스턴스 생성 (BookConfig를 첫 번째 매개변수로 전달)
-      const bookInstance = new BookClass(
-        { imageUrl, thickness, aspectRatio, title }, // BookConfig
-        { x: 0, y: 0, z: 0 }, // 위치
-        { x: 1, y: 1, z: 1 }, // 스케일 (BookConfig의 thickness, aspectRatio가 사용됨)
-        { x: 0, y: 0, z: 0 }  // 회전
-      )
-
-      // 모델 매니저를 통해 추가
-      await modelManager.addModel(bookInstance)
-
+      await sceneManager.addModel(createBook(config))
     } catch (error) {
       console.error('책 생성 실패:', error)
-      alert(`책 생성에 실패했습니다: ${error}`)
+      alert(`책 생성에 실패했습니다: ${errorMessage(error)}`)
     }
   }
 
+  const topBar = (
+    <TopBar
+      isMobile={isMobile}
+      isCollapsed={isCollapsed}
+      onToggleCollapse={onToggleCollapse}
+      onGoBack={selectedMenu ? () => setSelectedMenu(null) : undefined}
+      showBoundingBoxes={showBoundingBoxes}
+      onToggleBoundingBoxes={onToggleBoundingBoxes}
+    />
+  )
+
+  const panel = selectedMenu && (
+    <>
+      {selectedMenu === 'floor' && <FloorTileControl isDarkMode={isDarkMode} sceneManager={sceneManager} />}
+      {selectedMenu === 'models' && <ModelAddControl onModelAdd={handleModelAdd} isDarkMode={isDarkMode} />}
+      {selectedMenu === 'layers' && <CollectionAddControl onBookCreate={handleBookCreate} />}
+      {selectedMenu === 'settings' && <TileDesignControl isDarkMode={isDarkMode} sceneManager={sceneManager} />}
+    </>
+  )
 
   return (
     <div className="w-full h-full flex flex-col gap-[8px] relative">
-      {/* TopBar - 모바일은 fixed, 데스크톱은 메뉴바 위에 배치 */}
+      {/* TopBar: 모바일은 화면에 고정, 데스크톱은 메뉴 위 */}
       {isMobile ? (
-        <div className={`fixed w-full z-50 ${isCollapsed ? 'bottom-[42px]' : 'top-1/2'}`}>
-          <TopBar 
-            isMobile={isMobile}
-            isCollapsed={isCollapsed}
-            onToggleCollapse={onToggleCollapse}
-            onGoBack={selectedMenu ? handleGoBack : undefined}
-            isDarkMode={isDarkMode}
-            sceneManager={sceneManager}
-          />
-        </div>
+        <div className={`fixed w-full z-50 ${isCollapsed ? 'bottom-[42px]' : 'top-1/2'}`}>{topBar}</div>
       ) : (
-        <div className="w-full">
-          <TopBar 
-            isMobile={isMobile}
-            isCollapsed={isCollapsed}
-            onToggleCollapse={onToggleCollapse}
-            onGoBack={selectedMenu ? handleGoBack : undefined}
-            isDarkMode={isDarkMode}
-            sceneManager={sceneManager}
-          />
-        </div>
+        <div className="w-full">{topBar}</div>
       )}
 
-      {/* 데스크톱에서 메뉴가 선택되었을 때 해당 UI를 위에 표시 */}
-      {selectedMenu && !isMobile && (
-        <div style={{ width: '400px', height: '400px' }}>
-          {selectedMenu === 'floor' && (
-            <FloorTileControl 
-              isDarkMode={isDarkMode}
-              onChange={handleFloorGridChange}
-              initialGrid={roomParams.customGrid}
-              sceneManager={sceneManager || undefined}
-            />
-          )}
-          {selectedMenu === 'models' && (
-            <ModelAddControl 
-              onModelAdd={handleModelAdd}
-              isDarkMode={isDarkMode}
-            />
-          )}
-          {selectedMenu === 'layers' && (
-            <CollectionAddControl 
-              onBookCreate={handleBookCreate}
-            />
-          )}
-          {selectedMenu === 'settings' && (
-            <TileDesignControl 
-              isDarkMode={isDarkMode}
-              sceneManager={sceneManager || undefined}
-            />
-          )}
-        </div>
-      )}
-      
-      {/* 모바일에서 메뉴가 선택되었을 때는 MenuBar 숨김 */}
+      {/* 데스크톱: 선택한 패널을 메뉴 위에 표시 */}
+      {panel && !isMobile && <div style={{ width: '400px', height: '400px' }}>{panel}</div>}
+
+      {/* 모바일: 패널이 열리면 메뉴 대신 패널을 전체로 표시 */}
       {!(isMobile && selectedMenu) && (
-        <MenuBar 
+        <MenuBar
           isDarkMode={isDarkMode}
           onMenuSelect={handleMenuSelect}
-          selectedMenu={selectedMenu}
-          menuItems={[
-            { id: "floor", label: "Floor", isActive: selectedMenu === 'floor' },
-            { id: "models", label: "Furniture", isActive: selectedMenu === 'models' },
-            { id: "layers", label: "Collection", isActive: selectedMenu === 'layers' },
-            { id: "settings", label: "Tiles", isActive: selectedMenu === 'settings' },
-          ]}
+          menuItems={MENU_ITEMS.map((item) => ({ ...item, isActive: selectedMenu === item.id }))}
         />
       )}
-      
-      {/* 모바일에서 메뉴가 선택되었을 때 해당 UI를 전체 화면으로 표시 */}
-      {selectedMenu && isMobile && (
-        <div className="w-full h-full">
-          {selectedMenu === 'floor' && (
-            <FloorTileControl 
-              isDarkMode={isDarkMode}
-              onChange={handleFloorGridChange}
-              initialGrid={roomParams.customGrid}
-              sceneManager={sceneManager || undefined}
-            />
-          )}
-          {selectedMenu === 'models' && (
-            <ModelAddControl 
-              onModelAdd={handleModelAdd}
-              isDarkMode={isDarkMode}
-            />
-          )}
-          {selectedMenu === 'layers' && (
-            <CollectionAddControl 
-              onBookCreate={handleBookCreate}
-            />
-          )}
-          {selectedMenu === 'settings' && (
-            <TileDesignControl 
-              isDarkMode={isDarkMode}
-              sceneManager={sceneManager || undefined}
-            />
-          )}
-        </div>
-      )}
+      {panel && isMobile && <div className="w-full h-full">{panel}</div>}
     </div>
   )
-} 
+}

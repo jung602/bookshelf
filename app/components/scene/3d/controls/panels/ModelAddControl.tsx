@@ -6,14 +6,14 @@ import {
   TRANSITIONS,
   CONTROL_TOKENS,
   getControlContainerStyle,
-  getResponsiveGridPadding,
-  getResponsiveGridGap,
+  GRID_PADDING,
+  GRID_GAP,
 } from '../utils/cssUtils'
 import { useResponsiveDevice } from '../../../../../hooks/useResponsiveDevice'
-import { categories, allModels, type ModelCategory, type ModelMetadata, type CategoryMetadata } from '../../objects'
+import { categories, availableModels, type ModelCategory, type ModelMetadata, type CategoryMetadata } from '../../objects'
 
 interface ModelAddControlProps {
-  onModelAdd: (modelType: string) => void
+  onModelAdd: (modelId: ModelMetadata['id']) => void
   isDarkMode?: boolean
 }
 
@@ -22,19 +22,13 @@ export default function ModelAddControl({ onModelAdd, isDarkMode = false }: Mode
   const themeColors = getThemeColors(isDarkMode)
   const [activeCategory, setActiveCategory] = useState<ModelCategory>('Chair')
 
-  const filteredModels = allModels
-    .filter(model => model.id !== 'book') // 책 제외
-    .filter(model => model.category === activeCategory)
-
-  const handleModelAdd = (modelType: string) => {
-    onModelAdd(modelType)
-  }
+  const filteredModels = availableModels.filter((model) => model.category === activeCategory)
 
   const renderModelButton = (model: ModelMetadata) => {
     return (
       <button
         key={model.id}
-        onClick={() => handleModelAdd(model.id)}
+        onClick={() => onModelAdd(model.id)}
         className={`relative shrink-0 cursor-pointer ${TRANSITIONS.default} select-none flex flex-col items-center justify-center p-2 aspect-square`}
         style={{
           backgroundColor: themeColors.inactiveBlock,
@@ -104,7 +98,7 @@ export default function ModelAddControl({ onModelAdd, isDarkMode = false }: Mode
       >
         {/* Grid Area */}
         <div
-          className={`box-border ${getResponsiveGridGap(isMobile)} grid grid-cols-[repeat(3,_minmax(0px,_1fr))] ${getResponsiveGridPadding(isMobile)} ${TRANSITIONS.fast}`}
+          className={`box-border ${GRID_GAP} grid grid-cols-[repeat(3,_minmax(0px,_1fr))] ${GRID_PADDING} ${TRANSITIONS.fast}`}
           style={{
             gridAutoRows: 'min-content',
           }}

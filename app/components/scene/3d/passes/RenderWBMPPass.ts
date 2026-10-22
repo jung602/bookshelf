@@ -22,7 +22,9 @@ export class RenderWBMPPass extends Pass {
   private normalRenderTarget: THREE.WebGLRenderTarget
   private maskRenderTarget: THREE.WebGLRenderTarget  // 책 객체 마스크용
   private normalMaterial: THREE.Material
-  private maskMaterial: THREE.MeshBasicMaterial  // 마스크용 재질
+  // 마스크용 재질 (책 객체는 흰색, 나머지는 검정색) - 매 프레임 새로 만들지 않도록 재사용
+  private maskWhiteMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff })
+  private maskBlackMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 })
   private resolution: THREE.Vector2
 
   constructor(
@@ -71,9 +73,24 @@ export class RenderWBMPPass extends Pass {
     
     // Normal material 생성
     this.normalMaterial = new THREE.MeshNormalMaterial()
-    
-    // 마스크 material 생성 (책 객체는 흰색, 나머지는 검정색)
-    this.maskMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 })
+  }
+
+  /**
+   * EffectComposer가 디바이스 픽셀 단위로 호출한다.
+   * 내부 렌더 타겟은 CSS 픽셀 해상도를 유지한다 (도트 느낌 유지를 위해 의도적으로 DPR을 적용하지 않음).
+   */
+  setSize(width: number, height: number) {
+    const pixelRatio = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
+    const w = Math.max(1, Math.round(width / pixelRatio))
+    const h = Math.max(1, Math.round(height / pixelRatio))
+    if (w === this.resolution.x && h === this.resolution.y) return
+
+    this.resolution.set(w, h)
+    this.rgbRenderTarget.setSize(w, h)
+    this.normalRenderTarget.setSize(w, h)
+    this.maskRenderTarget.setSize(w, h)
+    const uniforms = (this.fsQuad.material as THREE.ShaderMaterial).uniforms
+    uniforms.resolution.value.set(w, h, 1 / w, 1 / h)
   }
 
   render(
@@ -129,16 +146,21 @@ export class RenderWBMPPass extends Pass {
   
   // 책 객체만 흰색으로 렌더링하는 헬퍼 함수
   private renderMask(renderer: THREE.WebGLRenderer) {
-    const whiteMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff })
-    const blackMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 })
     const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>()
-    
+    let hasBook = false
+
+    this.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh && object.userData.isBook) hasBook = true
+    })
+    // 책이 없으면 마스크는 전부 검정 (clear 결과) - 씬을 한 번 더 렌더링할 필요 없음
+    if (!hasBook) return
+
     // 씬의 모든 메시를 순회
     this.scene.traverse((object) => {
       if (object instanceof THREE.Mesh) {
         originalMaterials.set(object, object.material)
         // 책 객체는 흰색, 나머지는 검정색
-        object.material = object.userData.isBook ? whiteMaterial : blackMaterial
+        object.material = object.userData.isBook ? this.maskWhiteMaterial : this.maskBlackMaterial
       }
     })
     
@@ -380,6 +402,10 @@ export class RenderWBMPPass extends Pass {
     this.rgbRenderTarget.dispose()
     this.normalRenderTarget.dispose()
     this.maskRenderTarget.dispose()
+    this.normalMaterial.dispose()
+    this.maskWhiteMaterial.dispose()
+    this.maskBlackMaterial.dispose()
+    ;(this.fsQuad.material as THREE.Material).dispose()
     this.fsQuad.dispose()
   }
 }

@@ -1,118 +1,106 @@
 import * as THREE from 'three'
 import { loadGLBModel } from '../scenes/loadGLBModel'
+import { assetPath } from '../../../../lib/paths'
 
-export interface ModelPosition {
+export interface Vec3 {
   x: number
   y: number
   z: number
 }
 
-export interface ModelScale {
-  x: number
-  y: number
-  z: number
-}
+export type ModelPosition = Vec3
+export type ModelScale = Vec3
+export type ModelRotation = Vec3
 
-export interface ModelRotation {
-  x: number
-  y: number
-  z: number
-}
-
+/** 메시 AABB 대신 쓰는 원기둥 충돌 영역 (램프, 원형 테이블 등) */
 export interface CustomBoundingBox {
-  type: 'box' | 'cylinder'
-  width?: number
-  height?: number
-  depth?: number
-  radius?: number
-  offsetY?: number // 모델 중심에서 바운딩박스 바닥까지의 오프셋
-  offsetX?: number // X축 오프셋
-  offsetZ?: number // Z축 오프셋
+  type: 'cylinder'
+  radius: number
+  height: number
+  offsetY: number // 모델 원점에서 바운딩박스 바닥까지의 오프셋
+}
+
+let idCounter = 0
+function generateId(): string {
+  idCounter += 1
+  return `model_${Date.now().toString(36)}_${idCounter}`
 }
 
 export abstract class BaseModel {
-  protected model!: THREE.Group
-  protected modelPath: string
+  protected model?: THREE.Group
+  protected readonly modelPath: string
   protected position: ModelPosition
   protected scale: ModelScale
   protected rotation: ModelRotation
-  protected isLoaded: boolean = false
-  protected id: string
-  protected visible: boolean = true // 가시성 상태
-  protected customBoundingBox?: CustomBoundingBox // 커스텀 바운딩박스
+  protected isLoaded = false
+  protected readonly id = generateId()
+  protected visible = true
+  protected customBoundingBox?: CustomBoundingBox
 
   constructor(
     modelPath: string,
     position: ModelPosition = { x: 0, y: 0, z: 0 },
     scale: ModelScale = { x: 1, y: 1, z: 1 },
-    rotation: ModelRotation = { x: 0, y: 0, z: 0 }
+    rotation: ModelRotation = { x: 0, y: 0, z: 0 },
   ) {
     this.modelPath = modelPath
-    this.position = position
-    this.scale = scale
-    this.rotation = rotation
-    this.id = this.generateId()
+    this.position = { ...position }
+    this.scale = { ...scale }
+    this.rotation = { ...rotation }
   }
 
-  private generateId(): string {
-    return `model_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
+  /** 모델 타입 (배치 규칙에 사용). 'wall'은 벽 부착 가구, 'rug'는 바닥 깔개. */
+  public abstract getType(): string
+
+  /** 매 프레임 호출 */
+  public abstract update(): void
+
+  /** 로드 직후 1회 호출 (바운딩박스, 조명 등 모델별 설정) */
+  protected setupModel(): void {}
 
   public async load(): Promise<void> {
-    try {
-      const basePath = process.env.NODE_ENV === 'production' ? '/bookshelf' : ''
-      this.model = await loadGLBModel(`${basePath}${this.modelPath}`)
-      
-      this.applyTransforms()
-      this.isLoaded = true
-      
-
-    } catch (error) {
-      console.error(`Failed to load ${this.constructor.name}:`, error)
-      throw error
-    }
+    this.model = await this.createObject()
+    this.model.userData.modelId = this.id
+    this.applyTransforms()
+    this.setupModel()
+    this.isLoaded = true
   }
 
+  /** 기본 구현: GLB 파일 로드. 절차적으로 만드는 모델은 재정의한다. */
+  protected createObject(): Promise<THREE.Group> {
+    return loadGLBModel(assetPath(this.modelPath))
+  }
 
   protected applyTransforms(): void {
     if (!this.model) return
-
     this.model.position.set(this.position.x, this.position.y, this.position.z)
     this.model.scale.set(this.scale.x, this.scale.y, this.scale.z)
     this.model.rotation.set(this.rotation.x, this.rotation.y, this.rotation.z)
+    // 레이캐스트/바운딩박스 계산이 렌더 루프를 기다리지 않도록 즉시 갱신
+    this.model.updateMatrixWorld(true)
   }
 
   public addToScene(scene: THREE.Scene): void {
-    if (this.model && this.isLoaded) {
-      scene.add(this.model)
-    }
+    if (this.model && this.isLoaded) scene.add(this.model)
   }
 
   public removeFromScene(scene: THREE.Scene): void {
-    if (this.model && this.isLoaded) {
-      scene.remove(this.model)
-    }
+    if (this.model) scene.remove(this.model)
   }
 
   public setPosition(position: Partial<ModelPosition>): void {
     this.position = { ...this.position, ...position }
-    if (this.model) {
-      this.model.position.set(this.position.x, this.position.y, this.position.z)
-    }
+    this.applyTransforms()
   }
 
   public setScale(scale: Partial<ModelScale>): void {
     this.scale = { ...this.scale, ...scale }
-    if (this.model) {
-      this.model.scale.set(this.scale.x, this.scale.y, this.scale.z)
-    }
+    this.applyTransforms()
   }
 
   public setRotation(rotation: Partial<ModelRotation>): void {
     this.rotation = { ...this.rotation, ...rotation }
-    if (this.model) {
-      this.model.rotation.set(this.rotation.x, this.rotation.y, this.rotation.z)
-    }
+    this.applyTransforms()
   }
 
   public getPosition(): ModelPosition {
@@ -127,10 +115,9 @@ export abstract class BaseModel {
     return { ...this.rotation }
   }
 
-  // 90도 회전 기능 추가
-  public rotateY90(): void {
-    const newRotationY = this.rotation.y + Math.PI / 2
-    this.setRotation({ y: newRotationY })
+  /** Y축으로 90도 회전 (direction: 1 = 오른쪽, -1 = 왼쪽) */
+  public rotateY90(direction: 1 | -1 = 1): void {
+    this.setRotation({ y: this.rotation.y + (direction * Math.PI) / 2 })
   }
 
   public getId(): string {
@@ -141,53 +128,55 @@ export abstract class BaseModel {
     return this.model
   }
 
-
   public isModelLoaded(): boolean {
     return this.isLoaded
   }
 
-  // 가시성 제어 메서드들
   public isVisible(): boolean {
     return this.visible
   }
 
   public setVisible(visible: boolean): void {
     this.visible = visible
-    if (this.model) {
-      this.model.visible = visible
-    }
+    if (this.model) this.model.visible = visible
   }
 
-  // 모델 타입 반환 (자식 클래스에서 오버라이드)
-  public getType(): string {
-    return 'unknown'
+  /** 테마 변경 알림 (조명이 있는 모델에서 재정의) */
+  public setTheme(isDarkMode: boolean): void {
+    void isDarkMode
   }
 
-  // 커스텀 바운딩박스 getter/setter
   public getCustomBoundingBox(): CustomBoundingBox | undefined {
     return this.customBoundingBox
   }
 
-  public setCustomBoundingBox(boundingBox: CustomBoundingBox): void {
+  protected setCustomBoundingBox(boundingBox: CustomBoundingBox): void {
     this.customBoundingBox = boundingBox
   }
 
-  // 자식 클래스에서 구현해야 하는 업데이트 메서드
-  public abstract update(): void
-
-  // 자식 클래스에서 구현할 수 있는 초기화 메서드
-  protected abstract setupModel(): void
+  /** 현재 모델 AABB에서 원기둥 바운딩박스를 만든다. radius를 주지 않으면 가로/세로 중 큰 쪽의 절반. */
+  protected setupCylinderBoundingBox(radius?: number): void {
+    if (!this.model) return
+    const box = new THREE.Box3().setFromObject(this.model)
+    this.setCustomBoundingBox({
+      type: 'cylinder',
+      radius: radius ?? Math.max(box.max.x - box.min.x, box.max.z - box.min.z) / 2,
+      height: box.max.y - box.min.y,
+      offsetY: box.min.y - this.model.position.y,
+    })
+  }
 
   public dispose(): void {
-    if (this.model) {
-      this.model.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          object.geometry.dispose()
-          if (object.material instanceof THREE.Material) {
-            object.material.dispose()
-          }
+    this.model?.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return
+      object.geometry.dispose()
+      const materials = Array.isArray(object.material) ? object.material : [object.material]
+      for (const material of materials) {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.Texture) value.dispose()
         }
-      })
-    }
+        material.dispose()
+      }
+    })
   }
-} 
+}

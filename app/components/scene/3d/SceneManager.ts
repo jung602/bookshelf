@@ -1,751 +1,302 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
-import { createLights } from './scenes/createLights'
-import { createFloor } from './scenes/createFloor'
-import { createWalls } from './scenes/createWalls'
-import { RenderWBMPPass, WBMPParams } from './passes/RenderWBMPPass'
+import { Lights } from './scenes/Lights'
+import { Room, cloneGrid, createDefaultGrid, type FloorGrid } from './scenes/Room'
+import { RenderWBMPPass, type WBMPParams } from './passes/RenderWBMPPass'
 import { ModelManager, InteractionManager, type GizmoState } from './managers'
-// import { getModelClass } from './objects' // 사용하지 않음
+import type { BaseModel } from './objects/BaseModel'
+import { DEFAULT_FLOOR_TEXTURE } from '../../../lib/paths'
 
-// 타입 정의들
 export interface RoomParams {
   wallHeight: number
-  customGrid: boolean[][]  // 5x5 격자 패턴
+  customGrid: FloorGrid // 5x5 격자 패턴
 }
 
-export interface StyleParams {
-  wallColor?: string
-  floorColor?: string
-  [key: string]: unknown
+export interface TileState {
+  floorTexture: string
+  floorRepeat: number
+  wallTexture?: string
+  wallRepeat: number
 }
 
-export interface ColorParams {
-  wallColor: string
-  floorColor: string
+export interface SceneManagerOptions {
+  onGizmoStateChange?: (state: GizmoState) => void
+  /** 사용자에게 알릴 메시지 (기본: window.alert) */
+  onNotice?: (message: string) => void
+  isDarkMode?: boolean
 }
 
+const COLORS = { wall: '#F3F4F6', floor: '#E5E6EA' }
+const CAMERA_TARGET = new THREE.Vector3(0, 1.5, 0) // 벽 높이(3)의 중간
+const MOBILE_BREAKPOINT = 450
+
+const WBMP_DEFAULTS: WBMPParams = {
+  ditherStrength: 0.8, // 디더링 강도
+  ditherScale: 4, // 디더링 스케일 (큰 블록 느낌)
+  grayLevels: 2, // 그레이스케일 단계 (2 = 순수 흑백)
+  intensity: 1, // 효과 적용 강도
+  normalEdgeStrength: 0.2,
+  depthEdgeStrength: 1,
+  edgeThreshold: 0.1,
+}
+
+/**
+ * three.js 씬 전체(렌더러, 카메라, 조명, 방, 가구, 상호작용, 후처리)를 소유한다.
+ * React 쪽에서는 이 클래스의 public 메서드만 사용한다.
+ */
 export class SceneManager {
-  private container: HTMLElement
-  private renderer!: THREE.WebGLRenderer
-  private scene!: THREE.Scene
-  private camera!: THREE.OrthographicCamera
-  private controls!: OrbitControls
-  private composer!: EffectComposer
-  private pixelatedPass!: RenderWBMPPass
-  private modelManager!: ModelManager
-  private interactionManager!: InteractionManager
+  private readonly container: HTMLElement
+  private readonly renderer: THREE.WebGLRenderer
+  private readonly scene = new THREE.Scene()
+  private readonly camera: THREE.OrthographicCamera
+  private readonly controls: OrbitControls
+  private readonly composer: EffectComposer
+  private readonly wbmpPass: RenderWBMPPass
+  private readonly lights: Lights
+  private readonly room: Room
+  private readonly modelManager: ModelManager
+  private readonly interactionManager: InteractionManager
+  private readonly notify: (message: string) => void
+
   private animationId: number | null = null
-  private pixelationEnabled: boolean = true
-  private roomParams: RoomParams = { 
-    wallHeight: 1,
-    customGrid: (() => {
-      const grid = Array(5).fill(null).map(() => Array(5).fill(false))
-      grid[2][2] = true // 중앙 타일은 항상 활성화
-      return grid
-    })()
-  }
-  private colorParams: ColorParams = { wallColor: '#F3F4F6', floorColor: '#E5E6EA' }
-  private isInitialized: boolean = false
-  private gizmoState: GizmoState = { visible: false, selectedModelId: null, screenPosition: null }
-  private onGizmoStateChange?: (gizmoState: GizmoState) => void
-  private customFloorTexture: string = process.env.NODE_ENV === 'production' ? '/bookshelf/ui/BasicTile.png' : '/ui/BasicTile.png'
-  private customWallTexture?: string
-  private floorTextureRepeat: number = 1
-  private wallTextureRepeat: number = 1
-  private themeObserver?: MutationObserver
+  private disposed = false
 
-  // 크기 애니메이션 관련 변수들
-  private currentSize: { width: number; height: number } = { width: 0, height: 0 }
-  private targetSize: { width: number; height: number } = { width: 0, height: 0 }
-  private isResizing: boolean = false
-  private resizeAnimationSpeed: number = 0.15 // 애니메이션 속도 (0-1)
-  private currentFrustumSize: number = 10 // 현재 frustumSize
-  private targetFrustumSize: number = 10 // 목표 frustumSize
-  
-  constructor(container: HTMLElement, onGizmoStateChange?: (gizmoState: GizmoState) => void) {
+  private roomParams: RoomParams = { wallHeight: 3, customGrid: createDefaultGrid() }
+  private tileState: TileState = { floorTexture: DEFAULT_FLOOR_TEXTURE, floorRepeat: 1, wallRepeat: 1 }
+
+  // 크기/줌 애니메이션 (frustumSize만 보간하고 렌더러 크기는 즉시 맞춘다)
+  private size = { width: 0, height: 0 }
+  private currentFrustumSize: number
+  private targetFrustumSize: number
+  private resizeAnimationSpeed = 0.15
+
+  constructor(container: HTMLElement, options: SceneManagerOptions = {}) {
     this.container = container
-    this.onGizmoStateChange = onGizmoStateChange
-    this.init()
-    this.initializeScene()
-    this.setupPostProcessing()
-    this.setupControls()
-    this.setupInteraction()
-    this.setupCustomTextureListener()
-    this.setupThemeObserver()
-    this.animate()
-  }
+    this.notify = options.onNotice ?? ((message) => window.alert(message))
 
-  private async initializeScene() {
-    if (this.isInitialized) return
-    await this.setupScene()
-    this.isInitialized = true
-  }
-
-  private init() {
-    // 렌더러 설정
-    this.renderer = new THREE.WebGLRenderer({ 
-      antialias: false,
-      powerPreference: "high-performance",
-      alpha: true // 투명 배경을 위해 alpha 활성화
-    })
-    
-    // 컨테이너 크기 가져오기
-    const containerRect = this.container.getBoundingClientRect()
-    const width = containerRect.width || window.innerWidth
-    const height = containerRect.height || window.innerHeight
-    
-
-    
-    // 초기 크기 설정
-    this.currentSize = { width, height }
-    this.targetSize = { width, height }
-    
-    this.renderer.setSize(width, height)
+    // 렌더러
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', alpha: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
-    
-    this.container.appendChild(this.renderer.domElement)
+    container.appendChild(this.renderer.domElement)
+    this.scene.background = null // 투명 배경
 
-    // 씬 설정
-    this.scene = new THREE.Scene()
-    // 씬 배경색도 CSS 변수에서 가져와서 설정
-    this.updateSceneBackground()
+    const { width, height } = this.measureContainer()
+    this.size = { width, height }
+    this.renderer.setSize(width, height)
 
-    // 카메라 초기 설정 (모바일에서 줌인)
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 450
-    const initialFrustumSize = isMobile ? 6 : 10 // 모바일에서 더 작은 frustumSize (줌인)
-    this.currentFrustumSize = initialFrustumSize
-    this.targetFrustumSize = initialFrustumSize
-    this.updateCamera(width, height, initialFrustumSize)
+    // 카메라 (모바일은 줌인 상태로 시작)
+    this.currentFrustumSize = this.targetFrustumSize = window.innerWidth < MOBILE_BREAKPOINT ? 6 : 10
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000)
+    this.camera.position.set(10, 10, 10)
+    this.applyProjection()
 
-    // 컨트롤 설정
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.05
-    this.controls.enableZoom = true
-    this.controls.enablePan = true
-    this.controls.enableRotate = true
     this.controls.rotateSpeed = 0.5
-    this.controls.autoRotate = false
-    this.controls.target.set(0, 1.5, 0) // 벽 높이 3의 중간인 1.5로 설정
+    this.controls.target.copy(CAMERA_TARGET)
     this.controls.update()
 
-    // ModelManager 초기화
+    // 씬 구성
+    const isDarkMode = options.isDarkMode ?? false
+    this.lights = new Lights(this.scene, isDarkMode)
+    this.room = new Room(this.scene)
     this.modelManager = new ModelManager(this.scene)
-  }
+    this.modelManager.setDarkMode(isDarkMode)
+    this.buildRoom()
 
-  private async setupScene() {
-    // 조명 추가
-    createLights(this.scene)
-
-    // 바닥 추가 (격자 기반)
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-
-    // 벽들 추가 (격자 기반)
-    createWalls(this.scene, this.wallTextureRepeat, this.wallTextureRepeat, this.roomParams.wallHeight, this.colorParams.wallColor, this.roomParams.customGrid, this.customWallTexture)
-
-
-  }
-
-  private setupPostProcessing() {
-    // EffectComposer 설정
+    // 후처리
     this.composer = new EffectComposer(this.renderer)
-    
-    // 컨테이너 크기 가져오기
-    const containerRect = this.container.getBoundingClientRect()
-    const width = containerRect.width || window.innerWidth
-    const height = containerRect.height || window.innerHeight
-    
-    const screenResolution = new THREE.Vector2(width, height)
-    
-    // WBMP 파라미터 기본값
-    const defaultParams = { 
-      ditherStrength:  0.8,   // 디더링 강도
-      ditherScale: 4,      // 디더링 스케일 (큰 블록 느낌)
-      grayLevels: 2,         // 그레이스케일 단계 (2 = 순수 흑백)
-      intensity: 1,        // 효과 적용 강도 (완전 적용)
-      // 아웃라인 파라미터 (smoothstep으로 깜빡거림 해결)
-      normalEdgeStrength: 0.2,
-      depthEdgeStrength: 1,
-      edgeThreshold: 0.1
-    } as WBMPParams
+    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera, { ...WBMP_DEFAULTS })
+    this.wbmpPass.renderToScreen = true
+    this.composer.addPass(this.wbmpPass)
 
-    // WBMP 패스 추가 (씬을 직접 렌더링)
-    this.pixelatedPass = new RenderWBMPPass(screenResolution, this.scene, this.camera, defaultParams)
-    this.pixelatedPass.renderToScreen = true
-    this.composer.addPass(this.pixelatedPass)
-  }
-
-  private setupControls() {
-    // 컨트롤 설정은 이제 ControlsContainer에서 관리됩니다
-    // 필요한 초기화만 여기서 수행
-  }
-
-  private setupInteraction() {
-    // InteractionManager 초기화 (RenderWBMPPass는 드래그 모드 기능이 없으므로 undefined 전달)
+    // 상호작용
     this.interactionManager = new InteractionManager(
-      this.scene,
       this.camera,
       this.renderer,
       this.modelManager,
-      (gizmoState: GizmoState) => {
-    
-        this.gizmoState = gizmoState
-        if (this.onGizmoStateChange) {
-    
-          this.onGizmoStateChange(gizmoState)
-        } else {
-    
-        }
-      },
       this.controls,
-      undefined // RenderWBMPPass는 드래그 모드를 지원하지 않음
+      options.onGizmoStateChange,
     )
 
-    // OrbitControls와 드래그 상호작용 조정
-    this.setupControlsInteraction()
+    this.animate()
   }
 
-  private setupCustomTextureListener() {
-    // 커스텀 텍스처 적용 이벤트 리스너
-    window.addEventListener('applyCustomTexture', (event: Event) => {
-      const customEvent = event as CustomEvent<{ textureDataURL: string }>
-      const { textureDataURL } = customEvent.detail
-      this.customFloorTexture = textureDataURL
-      
-      // 바닥 재생성
-      createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-      
-      // 바닥 텍스처 변경은 가구 위치에 영향을 주지 않음 (메시만 교체)
-      // 인덱스 재빌드
-      this.modelManager.rebuildIndex()
-      
-      
-    })
-    
-    // 커스텀 텍스처 리셋 이벤트 리스너
-    window.addEventListener('resetCustomTexture', () => {
-      this.customFloorTexture = process.env.NODE_ENV === 'production' ? '/bookshelf/ui/BasicTile.png' : '/ui/BasicTile.png'
-      
-      // 기본 텍스처로 바닥 재생성
-      createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-      
-      // 인덱스 재빌드
-      this.modelManager.rebuildIndex()
-    })
-    
-    // 색상 리셋 이벤트 리스너
-    window.addEventListener('resetColors', (event: Event) => {
-      const customEvent = event as CustomEvent<{ wallColor: string; floorColor: string }>
-      const { wallColor, floorColor } = customEvent.detail
-      
-      // 색상 파라미터 업데이트
-      this.colorParams.wallColor = wallColor
-      this.colorParams.floorColor = floorColor
-      
-      // updateColors 메서드 호출하여 3D 씬 업데이트
-      this.updateColors(this.colorParams)
-      
-      
-    })
+  // ---------------------------------------------------------------------------
+  // 방(바닥/벽)
+  // ---------------------------------------------------------------------------
+
+  /** 바닥 격자를 바꾸고, 바닥/벽이 사라진 자리의 가구를 재배치하거나 삭제한다. */
+  public updateFloor(grid: FloorGrid): void {
+    this.roomParams.customGrid = cloneGrid(grid)
+    this.buildRoom()
+    this.reconcileModels({ floor: true, walls: true })
   }
 
-  private setupThemeObserver() {
-    // 다크/라이트 모드 변경 감지를 위한 MutationObserver 설정
-    this.themeObserver = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
-          // 클래스 변경이 감지되면 배경색과 조명 업데이트
-          setTimeout(() => {
-            this.updateSceneBackground()
-            this.updateLights()
-            
-          }, 50) // 빌드 환경에서의 안정성을 위해 약간의 지연 추가
-        }
-      })
-    })
-
-    // html 요소의 클래스 변경 감지
-    const htmlElement = document.documentElement
-    this.themeObserver.observe(htmlElement, {
-      attributes: true,
-      attributeFilter: ['class']
-    })
-
-    // prefers-color-scheme 미디어 쿼리 변경 감지
-    const darkModeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-    darkModeMediaQuery.addEventListener('change', () => {
-      // 시스템 테마 변경 시에도 배경색과 조명 업데이트
-      setTimeout(() => {
-        this.updateSceneBackground()
-        this.updateLights()
-        
-      }, 100) // 약간의 지연을 두어 테마가 완전히 적용된 후 실행
-    })
-
-    // 초기화 시에도 올바른 테마 적용 보장 (빌드 환경 대응)
-    setTimeout(() => {
-      this.updateSceneBackground()
-      this.updateLights()
-  
-    }, 100)
-  }
-
-
-  private updateSceneBackground() {
-    // 배경색 제거 (투명하게)
-    if (this.scene) {
-      this.scene.background = null
-    }
-  }
-
-  private updateLights() {
-    // 조명을 테마에 맞게 업데이트
-    if (this.scene) {
-      createLights(this.scene)
-    }
-    
-    // FloorLamp 모델들에게 테마 변경 알림
-    this.updateFloorLampTheme()
-  }
-
-  private updateFloorLampTheme() {
-    const isDarkMode = this.getCurrentTheme() === 'dark'
-    
-    // 모든 FloorLamp 모델에 테마 적용
-    const allModels = this.modelManager.getAllModels()
-    allModels.forEach((model) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      if (model.getType() === 'floorlamp' && typeof (model as any).setTheme === 'function') {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (model as any).setTheme(isDarkMode)
-      }
-    })
-  }
-
-  public applyCustomFloorTexture(textureDataURL: string) {
-    this.customFloorTexture = textureDataURL
-    
-    // 바닥 재생성
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-    
-    // 바닥 텍스처 변경은 가구 위치에 영향을 주지 않음 (메시만 교체)
-    
-    
-    
-  }
-
-  private setupControlsInteraction() {
-    // 드래그 중 orbit controls 제어는 이제 InteractionManager에서 직접 처리됩니다.
-    // 추가적인 상호작용 로직이 필요하면 여기에 구현할 수 있습니다.
-  }
-
-  public updateRoom(params: Partial<RoomParams>) {
-    // 방 파라미터 업데이트
-    Object.assign(this.roomParams, params)
-    
-    // 바닥과 벽 다시 생성 (격자 기반)
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-    createWalls(this.scene, this.wallTextureRepeat, this.wallTextureRepeat, this.roomParams.wallHeight, this.colorParams.wallColor, this.roomParams.customGrid, this.customWallTexture)
-    this.modelManager.rebuildIndex()
-    
-    // 바닥/벽 생성 완료 후 지연된 모델 재배치 (타이밍 문제 해결)
-    
-    setTimeout(async () => {
-      const floorDeleteIds = await this.modelManager.repositionModelsAfterFloorChange()
-      if (floorDeleteIds.length > 0) {
-        for (const id of floorDeleteIds) {
-          await this.modelManager.removeModel(id)
-        }
-        alert(`${floorDeleteIds.length}개의 가구가 바닥이 없어 삭제되었습니다.`)
-      }
-      // 벽도 동시에 재배치/삭제 처리
-      const wallDeleteIds = this.modelManager.repositionWallModelsAfterWallChange()
-      if (wallDeleteIds.length > 0) {
-        for (const id of wallDeleteIds) {
-          await this.modelManager.removeModel(id)
-        }
-        alert(`${wallDeleteIds.length}개의 벽 가구가 벽이 없어 삭제되었습니다.`)
-      }
-      
-      // 바닥/벽 재배치 후 모든 바운딩박스 업데이트
-      this.modelManager.updateAllBoundingBoxes()
-    }, 100) // 100ms 지연으로 바닥/벽 생성 완료 보장
-    
-    // 카메라 위치 조정 (격자 크기 기반)
-    const maxSize = Math.max(5, this.roomParams.wallHeight) // 5x5 격자 고정
-    const cameraDistance = maxSize * 2
-    this.camera.position.set(cameraDistance, cameraDistance, cameraDistance)
-    // 벽의 중간 높이를 화면 중앙에 맞추기 위해 target 조정
-    this.controls.target.set(0, 1.5, 0)
-    this.controls.update()
-  }
-
-  // 간단한 바닥만 업데이트 (카메라 위치 유지)
-  public updateFloorOnly(customGrid: boolean[][]) {
-
-    
-    // roomParams 업데이트
-    this.roomParams.customGrid = customGrid
-    
-    // 바닥과 벽 모두 재생성 (카메라는 건드리지 않음, 텍스처와 배수 유지)
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-    createWalls(this.scene, this.wallTextureRepeat, this.wallTextureRepeat, this.roomParams.wallHeight, this.colorParams.wallColor, this.roomParams.customGrid, this.customWallTexture)
-    this.modelManager.rebuildIndex()
-    
-    // 바닥 생성 완료 후 지연된 모델 재배치 (타이밍 문제 해결)
-
-    setTimeout(async () => {
-      const floorDeleteIds = await this.modelManager.repositionModelsAfterFloorChange()
-      if (floorDeleteIds.length > 0) {
-        for (const id of floorDeleteIds) {
-          await this.modelManager.removeModel(id)
-        }
-        alert(`${floorDeleteIds.length}개의 가구가 바닥이 없어 삭제되었습니다.`)
-      }
-      const wallDeleteIds = this.modelManager.repositionWallModelsAfterWallChange()
-      if (wallDeleteIds.length > 0) {
-        for (const id of wallDeleteIds) {
-          await this.modelManager.removeModel(id)
-        }
-        alert(`${wallDeleteIds.length}개의 벽 가구가 벽이 없어 삭제되었습니다.`)
-      }
-      
-      // 바닥/벽 재배치 후 모든 바운딩박스 업데이트
-      this.modelManager.updateAllBoundingBoxes()
-    }, 100) // 100ms 지연으로 바닥 생성 완료 보장
-  }
-
-  private updateColors(params: ColorParams) {
-    // 색상 파라미터 업데이트
-    Object.assign(this.colorParams, params)
-    
-    // 바닥과 벽 다시 생성 (격자 기반)
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
-    createWalls(this.scene, this.wallTextureRepeat, this.wallTextureRepeat, this.roomParams.wallHeight, this.colorParams.wallColor, this.roomParams.customGrid, this.customWallTexture)
-    this.modelManager.rebuildIndex()
-    
-    // 바닥/벽 색상 변경은 가구 위치에 영향을 주지 않음 (메시만 교체)
-
-    
-    // 벽 재생성 후 벽 가구들을 자동으로 재부착
-    const wallDeleteIds = this.modelManager.repositionWallModelsAfterWallChange()
-    if (wallDeleteIds.length > 0) {
-      wallDeleteIds.forEach(async (id) => await this.modelManager.removeModel(id))
-      alert(`${wallDeleteIds.length}개의 벽 가구가 벽이 없어 삭제되었습니다.`)
-    }
-    
-    // 색상 변경 후 모든 바운딩박스 업데이트
+  public updateFloorTexture(textureUrl: string, repeat = 1): void {
+    this.tileState.floorTexture = textureUrl
+    this.tileState.floorRepeat = repeat
+    this.buildRoom({ floor: true })
     this.modelManager.updateAllBoundingBoxes()
   }
 
-  public getModelManager(): ModelManager {
-    return this.modelManager
+  public updateWallTexture(textureUrl: string | null, repeat = 1): void {
+    this.tileState.wallTexture = textureUrl ?? undefined
+    this.tileState.wallRepeat = repeat
+    this.buildRoom({ walls: true })
+    this.reconcileModels({ walls: true })
   }
 
-  public getInteractionManager(): InteractionManager {
-    return this.interactionManager
+  public getCurrentTileState(): TileState {
+    return { ...this.tileState }
   }
 
-  // 바닥 텍스처 업데이트
-  public updateFloorTexture(textureUrl: string, repeat: number = 1) {
-    this.customFloorTexture = textureUrl
-    this.floorTextureRepeat = repeat
-    
-    // 바닥 다시 생성
-    createFloor(this.scene, this.floorTextureRepeat, this.floorTextureRepeat, this.colorParams.floorColor, this.roomParams.customGrid, this.customFloorTexture)
+  /** 현재 렌더된 방 상태 (UI 동기화용) */
+  public getCurrentRoomParams(): RoomParams {
+    return { wallHeight: this.roomParams.wallHeight, customGrid: cloneGrid(this.roomParams.customGrid) }
+  }
+
+  private buildRoom(parts: { floor?: boolean; walls?: boolean } = { floor: true, walls: true }): void {
+    this.room.build(
+      {
+        grid: this.roomParams.customGrid,
+        wallHeight: this.roomParams.wallHeight,
+        floorColor: COLORS.floor,
+        wallColor: COLORS.wall,
+        floorTexture: this.tileState.floorTexture,
+        floorRepeat: this.tileState.floorRepeat,
+        wallTexture: this.tileState.wallTexture,
+        wallRepeat: this.tileState.wallRepeat,
+      },
+      parts,
+    )
     this.modelManager.rebuildIndex()
-    
-    // 바닥 재생성 후 바운딩박스 업데이트
+  }
+
+  /** 바닥/벽 변경 후 가구를 다시 앉히고, 놓을 곳이 없어진 가구는 삭제 후 알린다. */
+  private reconcileModels(parts: { floor?: boolean; walls?: boolean }): void {
+    if (parts.floor) {
+      const removed = this.modelManager.repositionModelsAfterFloorChange()
+      removed.forEach((id) => this.deleteModel(id))
+      if (removed.length > 0) this.notify(`${removed.length}개의 가구가 바닥이 없어 삭제되었습니다.`)
+    }
+    if (parts.walls) {
+      const removed = this.modelManager.repositionWallModelsAfterWallChange()
+      removed.forEach((id) => this.deleteModel(id))
+      if (removed.length > 0) this.notify(`${removed.length}개의 벽 가구가 벽이 없어 삭제되었습니다.`)
+    }
     this.modelManager.updateAllBoundingBoxes()
   }
 
-  // 벽 텍스처 업데이트
-  public updateWallTexture(textureUrl: string | null, repeat: number = 1) {
-    this.customWallTexture = textureUrl || undefined
-    this.wallTextureRepeat = repeat
-    
-    // 벽 다시 생성
-    createWalls(this.scene, this.wallTextureRepeat, this.wallTextureRepeat, this.roomParams.wallHeight, this.colorParams.wallColor, this.roomParams.customGrid, this.customWallTexture)
-    this.modelManager.rebuildIndex()
-    
-    // 벽 재생성 후 벽 가구들을 자동으로 재부착
-    const wallDeleteIds = this.modelManager.repositionWallModelsAfterWallChange()
-    if (wallDeleteIds.length > 0) {
-      wallDeleteIds.forEach(async (id) => await this.modelManager.removeModel(id))
-      alert(`${wallDeleteIds.length}개의 벽 가구가 벽이 없어 삭제되었습니다.`)
-    }
-    
-    // 벽 재생성 후 바운딩박스 업데이트
-    this.modelManager.updateAllBoundingBoxes()
-  }
+  // ---------------------------------------------------------------------------
+  // 가구
+  // ---------------------------------------------------------------------------
 
-  // 현재 타일 상태 가져오기
-  public getCurrentTileState() {
-    return {
-      floorTexture: this.customFloorTexture,
-      floorRepeat: this.floorTextureRepeat,
-      wallTexture: this.customWallTexture,
-      wallRepeat: this.wallTextureRepeat,
-    }
+  /** 가구를 씬에 추가한다. 실패 시 사용자에게 보여줄 메시지를 담은 Error를 던진다. */
+  public async addModel(model: BaseModel): Promise<string> {
+    return this.modelManager.addModel(model)
   }
-
 
   public rotateModel(modelId: string, direction: 'left' | 'right' = 'right'): void {
     this.interactionManager.rotateModel(modelId, direction)
   }
 
-  public async deleteModel(modelId: string): Promise<void> {
-    await this.modelManager.removeModel(modelId)
-    // 모델 삭제 후 기즈모 숨기기
-    if (this.gizmoState.selectedModelId === modelId) {
-      this.gizmoState = { visible: false, selectedModelId: null, screenPosition: null }
-      if (this.onGizmoStateChange) {
-        this.onGizmoStateChange(this.gizmoState)
-      }
-    }
+  public deleteModel(modelId: string): void {
+    this.modelManager.removeModel(modelId)
+    this.interactionManager.clearSelection(modelId)
   }
 
-  public getGizmoState(): GizmoState {
-    return this.gizmoState
+  /** 기즈모를 닫는다 (선택 해제) */
+  public clearSelection(): void {
+    this.interactionManager.clearSelection()
   }
 
-  /**
-   * 현재 실제 바닥 상태를 반환합니다.
-   * UI와 실제 렌더된 바닥을 동기화하는데 사용됩니다.
-   */
-  public getCurrentRoomParams(): RoomParams {
-    return { ...this.roomParams }
+  public toggleBoundingBoxVisualization(): boolean {
+    return this.modelManager.toggleBoundingBoxVisualization()
   }
 
-  /**
-   * 현재 실제 색상 파라미터를 반환합니다.
-   */
-  public getCurrentColorParams(): ColorParams {
-    return { ...this.colorParams }
+  // ---------------------------------------------------------------------------
+  // 테마 / 크기
+  // ---------------------------------------------------------------------------
+
+  public setDarkMode(isDarkMode: boolean): void {
+    this.lights.setDarkMode(isDarkMode)
+    this.modelManager.setDarkMode(isDarkMode)
   }
 
-  private animate = () => {
-    this.animationId = requestAnimationFrame(this.animate)
-    
-    this.controls.update()
-    
-    // 크기 변경 애니메이션 업데이트
-    this.updateResizeAnimation()
-    
-    // ModelManager를 통해 모든 모델 업데이트
-    this.modelManager.update()
-    
-    if (this.pixelationEnabled) {
-      this.composer.render()
-    } else {
-      this.renderer.render(this.scene, this.camera)
-    }
-  }
-
-  public dispose() {
-    if (this.animationId) {
-      cancelAnimationFrame(this.animationId)
-    }
-    
-    this.controls.dispose()
-    this.pixelatedPass.dispose()
-    this.renderer.dispose()
-    
-    // InteractionManager 정리
-    this.interactionManager.dispose()
-    
-    // ModelManager 정리
-    this.modelManager.dispose()
-    
-    // ThemeObserver 정리
-    if (this.themeObserver) {
-      this.themeObserver.disconnect()
-    }
-    
-    // 씬의 모든 오브젝트 정리
-    this.scene.traverse((object) => {
-      if (object instanceof THREE.Mesh) {
-        object.geometry.dispose()
-        if (object.material instanceof THREE.Material) {
-          object.material.dispose()
-        }
-      }
-    })
-
-    if (this.container.contains(this.renderer.domElement)) {
-      this.container.removeChild(this.renderer.domElement)
-    }
-  }
-
-  // 반응형 기능을 위한 새로운 메서드들
-  public updateSize(width: number, height: number): void {
-    
-    
-    // 목표 크기 설정
-    this.targetSize = { width, height }
-    
-    // 현재 크기가 설정되지 않았다면 즉시 적용
-    if (this.currentSize.width === 0 || this.currentSize.height === 0) {
-      this.currentSize = { width, height }
-      this.applySize(width, height)
-    } else {
-      // 애니메이션 시작
-      this.isResizing = true
-      
-    }
-  }
-
-  private applySize(width: number, height: number): void {
-    // 렌더러 크기 업데이트
-    this.renderer.setSize(width, height)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-
-    // 카메라 aspect ratio 업데이트
-    const aspectRatio = width / height
-    const frustumSize = 10
-
-    this.camera.left = -frustumSize * aspectRatio / 2
-    this.camera.right = frustumSize * aspectRatio / 2
-    this.camera.top = frustumSize / 2
-    this.camera.bottom = -frustumSize / 2
-    this.camera.updateProjectionMatrix()
-
-    // 컴포저 크기 업데이트
-    this.composer.setSize(width, height)
-
-    // 픽셀화 패스의 해상도 업데이트 (RenderPixelatedPass에만 필요)
-    if (this.pixelatedPass && 'updateScreenResolution' in this.pixelatedPass) {
-      // 화면 해상도 업데이트 후 픽셀 사이즈 적용
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (this.pixelatedPass as any).updateScreenResolution(width, height)
-    }
-  }
-
-  private updateResizeAnimation(): void {
-    if (!this.isResizing) return
-
-    // 현재 크기와 frustumSize를 목표값으로 부드럽게 이동
-    const deltaWidth = this.targetSize.width - this.currentSize.width
-    const deltaHeight = this.targetSize.height - this.currentSize.height
-    const deltaFrustum = this.targetFrustumSize - this.currentFrustumSize
-
-    // 거리가 충분히 작으면 애니메이션 완료
-    if (Math.abs(deltaWidth) < 1 && Math.abs(deltaHeight) < 1 && Math.abs(deltaFrustum) < 0.01) {
-      this.currentSize = { ...this.targetSize }
-      this.currentFrustumSize = this.targetFrustumSize
-      this.applySizeAndFrustum(this.currentSize.width, this.currentSize.height, this.currentFrustumSize)
-      this.isResizing = false
-      
-      return
-    }
-
-    // 부드러운 전환
-    this.currentSize.width += deltaWidth * this.resizeAnimationSpeed
-    this.currentSize.height += deltaHeight * this.resizeAnimationSpeed
-    this.currentFrustumSize += deltaFrustum * this.resizeAnimationSpeed
-
-    // 크기와 frustumSize 적용
-    this.applySizeAndFrustum(this.currentSize.width, this.currentSize.height, this.currentFrustumSize)
-  }
-
-  public updatePixelationParams(params: Partial<WBMPParams>): void {
-    if (this.pixelatedPass && typeof this.pixelatedPass.updateParams === 'function') {
-      this.pixelatedPass.updateParams(params)
-    }
+  public getContainerSize(): { width: number; height: number } {
+    return this.measureContainer()
   }
 
   public setResizeAnimationSpeed(speed: number): void {
-    this.resizeAnimationSpeed = Math.max(0.01, Math.min(1, speed)) // 0.01 ~ 1 사이로 제한
-    
+    this.resizeAnimationSpeed = THREE.MathUtils.clamp(speed, 0.01, 1)
   }
 
-  // 크기와 frustumSize를 함께 업데이트하는 메서드
+  /** 렌더러 크기는 즉시 맞추고, 카메라 줌(frustumSize)은 부드럽게 보간한다. */
   public updateSizeAndFrustum(width: number, height: number, frustumSize: number): void {
-    
-    
-    // 목표 크기와 frustumSize 설정
-    this.targetSize = { width, height }
+    if (width <= 0 || height <= 0) return
+    if (width !== this.size.width || height !== this.size.height) {
+      this.size = { width, height }
+      this.renderer.setSize(width, height)
+      this.composer.setSize(width, height)
+      this.applyProjection()
+    }
     this.targetFrustumSize = frustumSize
-    
-    // 현재 크기가 설정되지 않았다면 즉시 적용
-    if (this.currentSize.width === 0 || this.currentSize.height === 0) {
-      this.currentSize = { width, height }
-      this.currentFrustumSize = frustumSize
-      this.applySizeAndFrustum(width, height, frustumSize)
-    } else {
-      // 애니메이션 시작
-      this.isResizing = true
-
-    }
   }
 
-  private applySizeAndFrustum(width: number, height: number, frustumSize: number): void {
-    // 렌더러 크기 업데이트
-    this.renderer.setSize(width, height)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  private measureContainer(): { width: number; height: number } {
+    const rect = this.container.getBoundingClientRect()
+    return { width: rect.width || window.innerWidth, height: rect.height || window.innerHeight }
+  }
 
-    // 카메라 업데이트 (크기와 frustumSize 모두 적용)
-    const aspectRatio = width / height
-    this.camera.left = -frustumSize * aspectRatio / 2
-    this.camera.right = frustumSize * aspectRatio / 2
-    this.camera.top = frustumSize / 2
-    this.camera.bottom = -frustumSize / 2
+  private applyProjection(): void {
+    const aspect = this.size.width / this.size.height
+    const f = this.currentFrustumSize
+    this.camera.left = (-f * aspect) / 2
+    this.camera.right = (f * aspect) / 2
+    this.camera.top = f / 2
+    this.camera.bottom = -f / 2
     this.camera.updateProjectionMatrix()
-
-    // 컴포저 크기 업데이트
-    this.composer.setSize(width, height)
-
-    // 픽셀화 패스의 해상도 업데이트 (RenderPixelatedPass에만 필요)
-    if (this.pixelatedPass && 'updateScreenResolution' in this.pixelatedPass) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (this.pixelatedPass as any).updateScreenResolution(width, height)
-    }
   }
 
-  private updateCamera(width: number, height: number, frustumSize: number) {
-    const aspectRatio = width / height
-    this.camera = new THREE.OrthographicCamera(
-      -frustumSize * aspectRatio / 2, // left
-      frustumSize * aspectRatio / 2,  // right
-      frustumSize / 2,                // top
-      -frustumSize / 2,               // bottom
-      0.1,                              // near
-      1000                          // far
-    )
-    this.camera.position.set(10, 12, 10)
+  private stepFrustumAnimation(): void {
+    const delta = this.targetFrustumSize - this.currentFrustumSize
+    if (delta === 0) return
+    this.currentFrustumSize = Math.abs(delta) < 0.01 ? this.targetFrustumSize : this.currentFrustumSize + delta * this.resizeAnimationSpeed
+    this.applyProjection()
   }
 
-  // 현재 테마를 감지하는 메서드 추가
-  private getCurrentTheme(): 'light' | 'dark' {
-    // html 요소의 클래스를 확인
-    const htmlElement = document.documentElement
-    if (htmlElement.classList.contains('dark')) {
-      return 'dark'
-    }
-    
-    // prefers-color-scheme 확인
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark'
-    }
-    
-    return 'light'
+  // ---------------------------------------------------------------------------
+  // 루프 / 정리
+  // ---------------------------------------------------------------------------
+
+  private animate = () => {
+    if (this.disposed) return
+    this.animationId = requestAnimationFrame(this.animate)
+    this.controls.update()
+    this.stepFrustumAnimation()
+    this.modelManager.update()
+    this.composer.render()
   }
 
-  // 바운딩박스 시각화 토글
-  public toggleBoundingBoxVisualization(): void {
-    this.modelManager.toggleBoundingBoxVisualization()
-  }
+  public dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    if (this.animationId !== null) cancelAnimationFrame(this.animationId)
 
-  // 바운딩박스 시각화 활성화
-  public enableBoundingBoxVisualization(): void {
-    this.modelManager.enableBoundingBoxVisualization()
+    this.interactionManager.dispose()
+    this.controls.dispose()
+    this.modelManager.dispose()
+    this.room.dispose()
+    this.lights.dispose()
+    this.wbmpPass.dispose()
+    this.composer.dispose()
+    this.renderer.dispose()
+    this.renderer.forceContextLoss()
+    this.renderer.domElement.remove()
   }
-
-  // 바운딩박스 시각화 비활성화
-  public disableBoundingBoxVisualization(): void {
-    this.modelManager.disableBoundingBoxVisualization()
-  }
-} 
+}

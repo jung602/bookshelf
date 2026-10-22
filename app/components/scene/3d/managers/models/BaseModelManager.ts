@@ -1,85 +1,59 @@
 import * as THREE from 'three'
-import { BaseModel } from '../../objects/BaseModel'
-import { SceneIndex } from '../SceneIndex'
-import { BoundingBoxVisualizer } from '../visualization/BoundingBoxVisualizer'
+import type { BaseModel } from '../../objects/BaseModel'
+import type { SceneIndex } from '../SceneIndex'
+import type { BoundingBoxVisualizer } from '../visualization/BoundingBoxVisualizer'
 import { calculateBoundingBox } from '../visualization/BoundingBoxUtils'
 
-/**
- * FloorModelManager와 WallModelManager의 공통 기능을 제공하는 추상 베이스 클래스
- */
+/** 바닥 가구/벽 가구 매니저가 함께 쓰는 상태와 헬퍼 */
 export abstract class BaseModelManager {
-  protected scene: THREE.Scene
-  protected models: Map<string, BaseModel>
-  protected sceneIndex: SceneIndex
-  protected raycaster: THREE.Raycaster
-  protected visualizer: BoundingBoxVisualizer
+  protected raycaster = new THREE.Raycaster()
+  private static readonly DOWN = new THREE.Vector3(0, -1, 0)
 
   constructor(
-    scene: THREE.Scene,
-    models: Map<string, BaseModel>,
-    sceneIndex: SceneIndex,
-    visualizerColor: number
-  ) {
-    this.scene = scene
-    this.models = models
-    this.sceneIndex = sceneIndex
-    this.raycaster = new THREE.Raycaster()
-    this.visualizer = new BoundingBoxVisualizer(scene, models, visualizerColor)
-  }
+    protected scene: THREE.Scene,
+    protected models: Map<string, BaseModel>,
+    protected sceneIndex: SceneIndex,
+    protected visualizer: BoundingBoxVisualizer,
+  ) {}
 
-  // 공통 메서드 1: 바운딩박스 시각화
-  public enableBoundingBoxVisualization(filterFn?: (model: BaseModel) => boolean): void {
-    this.visualizer.enable(filterFn)
-  }
-
-  public disableBoundingBoxVisualization(): void {
-    this.visualizer.disable()
-  }
-
-  public toggleBoundingBoxVisualization(filterFn?: (model: BaseModel) => boolean): boolean {
-    this.visualizer.toggle(filterFn)
-    return this.visualizer.isEnabled()
-  }
-
-  public updateModelBoundingBox(modelId: string): void {
-    this.visualizer.updateModel(modelId)
-  }
-
-  public updateAllBoundingBoxHelpers(filterFn?: (model: BaseModel) => boolean): void {
-    this.visualizer.updateAll(filterFn)
-  }
-
-  // 공통 메서드 2: 모델 바닥 오프셋 계산
+  /** 모델 원점에서 모델 바닥면까지의 높이 차 (보통 음수 또는 0) */
   protected getModelBottomOffset(model: BaseModel): number {
-    const customBB = model.getCustomBoundingBox()
-    if (customBB && customBB.offsetY !== undefined) {
-      return customBB.offsetY
-    }
-
-    const boundingBox = calculateBoundingBox(model)
-    if (!boundingBox) return 0
-
-    const position = model.getPosition()
-    return boundingBox.min.y - position.y
+    const custom = model.getCustomBoundingBox()
+    if (custom) return custom.offsetY
+    const box = calculateBoundingBox(model)
+    return box ? box.min.y - model.getPosition().y : 0
   }
 
-  // 공통 메서드 3: 바닥 높이 계산
-  protected getFloorHeight(x: number, z: number): number {
-    const rayOrigin = new THREE.Vector3(x, 100, z)
-    const rayDirection = new THREE.Vector3(0, -1, 0)
-    this.raycaster.set(rayOrigin, rayDirection)
-
+  /** (x, z) 바로 아래 바닥 높이. 바닥이 없으면 0 */
+  public getFloorHeight(x: number, z: number): number {
     const floorMeshes = this.sceneIndex.getFloorMeshes()
     if (floorMeshes.length === 0) return 0
-
-    const intersections = this.raycaster.intersectObjects(floorMeshes)
-    if (intersections.length > 0) {
-      return intersections[0].point.y
-    }
-    return 0
+    this.raycaster.set(new THREE.Vector3(x, 100, z), BaseModelManager.DOWN)
+    return this.raycaster.intersectObjects(floorMeshes, false)[0]?.point.y ?? 0
   }
 
-  // 추상 메서드 (자식 클래스에서 구현)
-  public abstract addModel(...args: unknown[]): Promise<string>
+  /** 아래로 레이를 쏴서 맞은 목록 (바닥 + 선택적으로 다른 가구) */
+  protected raycastDown(x: number, z: number, originY: number, targets: THREE.Object3D[]): THREE.Intersection[] {
+    this.raycaster.set(new THREE.Vector3(x, originY, z), BaseModelManager.DOWN)
+    return this.raycaster.intersectObjects(targets, false)
+  }
+
+  protected collectMeshes(filter: (model: BaseModel) => boolean): THREE.Mesh[] {
+    return collectModelMeshes(this.models, filter)
+  }
 }
 
+/** 레이캐스트용 가구 메시 목록. 각 메시의 userData.modelId에 소속 가구 id를 기록한다. */
+export function collectModelMeshes(models: Map<string, BaseModel>, filter: (model: BaseModel) => boolean = () => true): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = []
+  models.forEach((model, id) => {
+    if (!model.isModelLoaded() || !filter(model)) return
+    model.getModel()?.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.userData.modelId = id
+        meshes.push(child)
+      }
+    })
+  })
+  return meshes
+}

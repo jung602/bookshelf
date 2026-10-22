@@ -14,12 +14,11 @@ import { categories, availableModels, type ModelCategory, type ModelMetadata, ty
 
 interface ModelAddControlProps {
   onModelAdd: (modelId: ModelMetadata['id']) => void
-  isDarkMode?: boolean
 }
 
-export default function ModelAddControl({ onModelAdd, isDarkMode = false }: ModelAddControlProps) {
+export default function ModelAddControl({ onModelAdd }: ModelAddControlProps) {
   const { isMobile } = useResponsiveDevice()
-  const themeColors = getThemeColors(isDarkMode)
+  const themeColors = getThemeColors()
   const [activeCategory, setActiveCategory] = useState<ModelCategory>('Chair')
 
   const filteredModels = availableModels.filter((model) => model.category === activeCategory)

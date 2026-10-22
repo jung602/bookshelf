@@ -5,13 +5,11 @@ import ThreeScene from './ThreeScene'
 import ControlsContainer from './3d/controls/ControlsContainer'
 import type { SceneManager } from './3d/SceneManager'
 import { useResponsiveDevice } from '../../hooks/useResponsiveDevice'
-import { useSystemDarkMode } from '../../hooks/useSystemDarkMode'
 
 const COLLAPSED_CONTROLS_HEIGHT = 36
 
 const Scene = () => {
   const { isMobile, width, height } = useResponsiveDevice()
-  const isDarkMode = useSystemDarkMode()
   const [sceneManager, setSceneManager] = useState<SceneManager | null>(null)
   const [isCollapsed, setIsCollapsed] = useState(false)
   const [showBoundingBoxes, setShowBoundingBoxes] = useState(false)
@@ -43,7 +41,7 @@ const Scene = () => {
     <div className="w-full h-full relative bg-gradient-to-br from-gray-50 to-gray-100">
       <div className={isMobile ? 'flex flex-col w-full h-full' : 'w-full h-full'}>
         <div className={isMobile ? 'w-full' : 'w-full h-full'} style={isMobile ? { height: sceneHeight } : undefined}>
-          <ThreeScene onSceneManagerReady={setSceneManager} isDarkMode={isDarkMode} />
+          <ThreeScene onSceneManagerReady={setSceneManager} />
         </div>
 
         <div
@@ -56,7 +54,6 @@ const Scene = () => {
         >
           <ControlsContainer
             sceneManager={sceneManager}
-            isDarkMode={isDarkMode}
             isMobile={isMobile}
             isCollapsed={isCollapsed}
             onToggleCollapse={toggleCollapse}

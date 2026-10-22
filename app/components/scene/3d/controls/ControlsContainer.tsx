@@ -21,7 +21,6 @@ const MENU_ITEMS: { id: MenuId; label: string }[] = [
 
 interface ControlsContainerProps {
   sceneManager: SceneManager | null
-  isDarkMode: boolean
   isMobile: boolean
   isCollapsed: boolean
   onToggleCollapse: () => void
@@ -33,7 +32,6 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 
 export default function ControlsContainer({
   sceneManager,
-  isDarkMode,
   isMobile,
   isCollapsed,
   onToggleCollapse,
@@ -80,10 +78,10 @@ export default function ControlsContainer({
 
   const panel = selectedMenu && (
     <>
-      {selectedMenu === 'floor' && <FloorTileControl isDarkMode={isDarkMode} sceneManager={sceneManager} />}
-      {selectedMenu === 'models' && <ModelAddControl onModelAdd={handleModelAdd} isDarkMode={isDarkMode} />}
+      {selectedMenu === 'floor' && <FloorTileControl sceneManager={sceneManager} />}
+      {selectedMenu === 'models' && <ModelAddControl onModelAdd={handleModelAdd} />}
       {selectedMenu === 'layers' && <CollectionAddControl onBookCreate={handleBookCreate} />}
-      {selectedMenu === 'settings' && <TileDesignControl isDarkMode={isDarkMode} sceneManager={sceneManager} />}
+      {selectedMenu === 'settings' && <TileDesignControl sceneManager={sceneManager} />}
     </>
   )
 
@@ -102,7 +100,6 @@ export default function ControlsContainer({
       {/* 모바일: 패널이 열리면 메뉴 대신 패널을 전체로 표시 */}
       {!(isMobile && selectedMenu) && (
         <MenuBar
-          isDarkMode={isDarkMode}
           onMenuSelect={handleMenuSelect}
           menuItems={MENU_ITEMS.map((item) => ({ ...item, isActive: selectedMenu === item.id }))}
         />

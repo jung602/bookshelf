@@ -19,7 +19,6 @@ import {
 import { useResponsiveDevice } from '../../../../../hooks/useResponsiveDevice'
 
 interface FloorTileControlProps {
-  isDarkMode: boolean
   sceneManager: SceneManager | null
 }
 
@@ -27,9 +26,9 @@ const CENTER = Math.floor(GRID_SIZE / 2) // 중앙 칸은 항상 바닥
 const APPLY_DEBOUNCE_MS = 100
 
 /** 클릭/터치로 칠해서 5x5 바닥 모양을 정하는 패널 */
-export default function FloorTileControl({ isDarkMode, sceneManager }: FloorTileControlProps) {
+export default function FloorTileControl({ sceneManager }: FloorTileControlProps) {
   const { isMobile } = useResponsiveDevice()
-  const themeColors = getThemeColors(isDarkMode)
+  const themeColors = getThemeColors()
 
   const [grid, setGrid] = useState<FloorGrid>(() => sceneManager?.getCurrentRoomParams().customGrid ?? createDefaultGrid())
   const paintModeRef = useRef<boolean | null>(null) // 드래그 중 칠하는 값 (true: 켜기, false: 끄기)

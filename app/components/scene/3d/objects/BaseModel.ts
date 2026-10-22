@@ -141,11 +141,6 @@ export abstract class BaseModel {
     if (this.model) this.model.visible = visible
   }
 
-  /** 테마 변경 알림 (조명이 있는 모델에서 재정의) */
-  public setTheme(isDarkMode: boolean): void {
-    void isDarkMode
-  }
-
   public getCustomBoundingBox(): CustomBoundingBox | undefined {
     return this.customBoundingBox
   }

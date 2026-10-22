@@ -71,7 +71,7 @@ export const getIconColor = (isActive: boolean): string =>
   isActive ? CONTROL_TOKENS.color.iconActive : CONTROL_TOKENS.color.icon;
 
 // ============================================================================
-// 테마 색상 (CSS 변수로 아직 옮기지 않은 값)
+// 패널 색상 (CSS 변수로 아직 옮기지 않은 값)
 // ============================================================================
 
 export interface ThemeColors {
@@ -85,31 +85,18 @@ export interface ThemeColors {
   inactiveInnerShadow: string;
 }
 
-const THEME_COLORS: Record<'light' | 'dark', ThemeColors> = {
-  dark: {
-    outerContainer: "#1a1a1a",
-    gridContainer: "#ffffff08",
-    centerBlock: "#0F0F0F00",
-    inactiveBlock: "#ffffff10",
-    activeBackdrop: "rgba(30,30,30,0.2)",
-    inactiveShadow: "rgba(0,0,0,0.3)",
-    activeShadow: "rgba(255,255,255,0.1)",
-    inactiveInnerShadow: "rgba(255,255,255,0.1)",
-  },
-  light: {
-    outerContainer: "#D2D5DB",
-    gridContainer: "#D2D5DB",
-    centerBlock: "#D2D5DB",
-    inactiveBlock: "#F3F4F680",
-    activeBackdrop: "rgba(212,212,216,0.1)",
-    inactiveShadow: "rgba(0,0,0,0.1)",
-    activeShadow: "rgba(0,0,0,0.05)",
-    inactiveInnerShadow: "rgba(255,255,255,0.75)",
-  },
+const THEME_COLORS: ThemeColors = {
+  outerContainer: "#D2D5DB",
+  gridContainer: "#D2D5DB",
+  centerBlock: "#D2D5DB",
+  inactiveBlock: "#F3F4F680",
+  activeBackdrop: "rgba(212,212,216,0.1)",
+  inactiveShadow: "rgba(0,0,0,0.1)",
+  activeShadow: "rgba(0,0,0,0.05)",
+  inactiveInnerShadow: "rgba(255,255,255,0.75)",
 };
 
-export const getThemeColors = (isDarkMode: boolean): ThemeColors =>
-  THEME_COLORS[isDarkMode ? "dark" : "light"];
+export const getThemeColors = (): ThemeColors => THEME_COLORS;
 
 // ============================================================================
 // 5x5 바닥 그리드 모양

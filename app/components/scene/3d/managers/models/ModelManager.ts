@@ -14,7 +14,6 @@ export class ModelManager {
   private visualizer: BoundingBoxVisualizer
   private floorManager: FloorModelManager
   private wallManager: WallModelManager
-  private isDarkMode = false
 
   constructor(private scene: THREE.Scene) {
     this.sceneIndex = new SceneIndex(scene)
@@ -34,7 +33,6 @@ export class ModelManager {
       throw error
     }
 
-    model.setTheme(this.isDarkMode)
     model.addToScene(this.scene)
     this.models.set(model.getId(), model)
     this.visualizer.update(model)
@@ -85,11 +83,6 @@ export class ModelManager {
 
   public update(): void {
     this.models.forEach((model) => model.update())
-  }
-
-  public setDarkMode(isDarkMode: boolean): void {
-    this.isDarkMode = isDarkMode
-    this.models.forEach((model) => model.setTheme(isDarkMode))
   }
 
   /** 바닥/벽 메시가 바뀐 뒤 호출 */

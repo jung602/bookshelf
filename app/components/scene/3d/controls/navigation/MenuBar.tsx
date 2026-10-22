@@ -15,17 +15,15 @@ interface MenuItem {
 }
 
 interface MenuBarProps {
-  isDarkMode: boolean
   onMenuSelect: (menuId: string) => void
   menuItems: MenuItem[]
 }
 
-export default function MenuBar({ isDarkMode, onMenuSelect, menuItems }: MenuBarProps) {
+export default function MenuBar({ onMenuSelect, menuItems }: MenuBarProps) {
   const { isMobile } = useResponsiveDevice()
-  const themeColors = getThemeColors(isDarkMode)
+  const themeColors = getThemeColors()
 
-  const textColor = (isActive: boolean) =>
-    isDarkMode ? (isActive ? '#ffffff' : '#d1d5db') : isActive ? '#111827' : '#6b7280'
+  const textColor = (isActive: boolean) => (isActive ? '#111827' : '#6b7280')
 
   return (
     <div

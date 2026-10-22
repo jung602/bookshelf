@@ -42,8 +42,6 @@ input[type="range"],
   cursor: url('./assets/cursors/pointer.svg') 12 2, pointer !important;
 }
 
-@custom-variant dark (&:is(.dark *));
-
 :root {
   --font-size: 14px;
   --background: #ffffff;
@@ -126,60 +124,6 @@ input[type="range"],
   --outline-container: #CED0D3;  /* gray-400: 컨테이너 */
   --outline-panel: #D1D5DB;      /* gray-300: 패널 */
   --outline-button: #F3F4F6;     /* gray-100: 버튼(white 대비 한단계) */
-}
-
-.dark {
-  --background: #222222;
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.145 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.145 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.396 0.141 25.723);
-  --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(0.269 0 0);
-  --input: oklch(0.269 0 0);
-  --ring: oklch(0.439 0 0);
-  --font-weight-medium: 500;
-  --font-weight-normal: 400;
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.269 0 0);
-  --sidebar-ring: oklch(0.439 0 0);
-
-  /* Control Design Tokens (Dark Mode) */
-  --control-container-bg: #1a1a1a;
-  --control-panel-bg: #222222;
-  --control-button-bg: #ffffff10;
-  --control-button-hover-bg: #ffffff15;
-  --control-icon-default: #d1d5db;
-  --control-shadow-sm: 0px 1px 2px 0px rgba(0, 0, 0, 0.3);
-  --control-shadow-inner: 0px 1px 2px 0px inset rgba(255, 255, 255, 0.1);
-  
-  /* Outline tokens (Dark: 면보다 한단계 밝은 톤, Gray 팔레트) */
-  --outline-width: 1px;
-  --outline-offset: 0px;
-  --outline-ui: #1F2937;         /* gray-800 */
-  --outline-container: #1F2937;  /* container ~900 → 800 */
-  --outline-panel: #374151;      /* panel ~800 → 700 */
-  --outline-button: #374151;     /* 버튼 베이스 대비 가시성 확보 */
 }
 
 @theme inline {

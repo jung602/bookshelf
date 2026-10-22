@@ -12,7 +12,6 @@ import type { SceneManager } from '../../SceneManager'
 import { DEFAULT_FLOOR_TEXTURE } from '../../../../../lib/paths'
 
 interface TileDesignControlProps {
-  isDarkMode?: boolean
   sceneManager: SceneManager | null
 }
 
@@ -32,9 +31,9 @@ const categories: CategoryMetadata[] = [
   { id: 'wall', name: 'Wall', icon: '🧱' },
 ]
 
-export default function TileDesignControl({ isDarkMode = false, sceneManager }: TileDesignControlProps) {
+export default function TileDesignControl({ sceneManager }: TileDesignControlProps) {
   const { isMobile } = useResponsiveDevice()
-  const themeColors = getThemeColors(isDarkMode)
+  const themeColors = getThemeColors()
   const [activeCategory, setActiveCategory] = useState<TileCategory>('floor')
   
   // 기본 타일 이미지 (앱 내 기본 타일 사용)
@@ -252,7 +251,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
           <div 
             className="col-span-2 row-span-2 rounded-lg overflow-hidden"
             style={{ 
-              backgroundColor: isDarkMode ? 'rgba(0, 0, 0, 0.3)' : 'rgba(255, 255, 255, 0.3)',
+              backgroundColor: 'rgba(255, 255, 255, 0.3)',
               backgroundImage: (activeCategory === 'floor' ? floorImage : wallImage) 
                 ? `url(${activeCategory === 'floor' ? floorImage! : wallImage!})`
                 : 'none',
@@ -265,7 +264,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
               <div className="w-full h-full flex items-center justify-center">
                 <div className="flex flex-col items-center" style={{ gap: '4px' }}>
                   <div className="flex items-center justify-center" style={{ fontSize: '28px', lineHeight: '28px', height: '28px', opacity: 0.3 }}>🖼️</div>
-                  <div style={{ fontSize: '11px', lineHeight: '11px', color: isDarkMode ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.3)' }}>No image</div>
+                  <div style={{ fontSize: '11px', lineHeight: '11px', color: 'rgba(0, 0, 0, 0.3)' }}>No image</div>
                 </div>
               </div>
             )}
@@ -295,7 +294,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
             />
             <div className="flex flex-col items-center relative z-10" style={{ gap: '4px' }}>
               <div className="flex items-center justify-center" style={{ filter: 'grayscale(100%)', opacity: 0.5, fontSize: '28px', lineHeight: '28px', height: '28px' }}>📤</div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: isDarkMode ? 'rgba(255, 255, 255, 0.5)' : 'rgba(0, 0, 0, 0.3)', lineHeight: '11px' }}>Upload</div>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'rgba(0, 0, 0, 0.3)', lineHeight: '11px' }}>Upload</div>
             </div>
           </button>
 
@@ -317,7 +316,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
             />
             <div className="flex flex-col items-center relative z-10" style={{ gap: '4px' }}>
               <div className="flex items-center justify-center" style={{ filter: 'grayscale(100%)', opacity: 0.5, fontSize: '28px', lineHeight: '28px', height: '28px' }}>🔄</div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: isDarkMode ? 'rgba(255, 255, 255, 0.5)' : 'rgba(0, 0, 0, 0.3)', lineHeight: '11px' }}>Reset</div>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'rgba(0, 0, 0, 0.3)', lineHeight: '11px' }}>Reset</div>
             </div>
           </button>
         </div>
@@ -365,7 +364,7 @@ export default function TileDesignControl({ isDarkMode = false, sceneManager }: 
             <div className="relative z-10" style={{
               fontSize: '11px',
               fontWeight: 700,
-              color: isDarkMode ? 'rgba(255, 255, 255, 0.5)' : '#000',
+              color: '#000',
               lineHeight: '11px',
             }}>
               Apply

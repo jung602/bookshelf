@@ -1,12 +1,9 @@
 import * as THREE from 'three'
 import { BaseModel, type ModelPosition, type ModelScale, type ModelRotation } from './BaseModel'
 
-const LAMP_EMISSION_DARK = 0.75
-
-/** 플로어 램프. 다크 모드에서만 불이 켜진다. */
+/** 플로어 램프 (불은 꺼진 상태) */
 export class FloorLampModel extends BaseModel {
   private lightIntensity = 1
-  private isDarkMode = false
 
   constructor(
     position: ModelPosition = { x: 0, y: 0, z: 0 },
@@ -21,11 +18,6 @@ export class FloorLampModel extends BaseModel {
   }
 
   public update(): void {}
-
-  public setTheme(isDarkMode: boolean): void {
-    this.isDarkMode = isDarkMode
-    this.applyTheme()
-  }
 
   public setLightIntensity(intensity: number): void {
     this.lightIntensity = THREE.MathUtils.clamp(intensity, 0, 2)
@@ -65,23 +57,20 @@ export class FloorLampModel extends BaseModel {
       parent.add(spotLight, spotLight.target)
     }
 
-    this.applyTheme()
+    this.turnOff()
   }
 
-  private applyTheme(): void {
+  /** 발광과 조명을 끈다 (밝은 종이 위 판화에서는 램프가 빛나지 않는다) */
+  private turnOff(): void {
     if (!this.model) return
-    const emission = this.isDarkMode ? LAMP_EMISSION_DARK : 0
 
     this.model.traverse((child) => {
       if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
-        child.material.emissive.setRGB(emission, emission, emission)
-        child.material.emissiveIntensity = emission
+        child.material.emissive.setRGB(0, 0, 0)
+        child.material.emissiveIntensity = 0
       }
     })
-    this.forEachLight((light) => {
-      light.visible = this.isDarkMode
-      if (this.isDarkMode) light.intensity = this.lightIntensity
-    })
+    this.forEachLight((light) => (light.visible = false))
   }
 
   private forEachLight(fn: (light: THREE.DirectionalLight | THREE.SpotLight) => void): void {

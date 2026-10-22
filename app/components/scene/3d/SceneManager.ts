@@ -24,13 +24,11 @@ export interface SceneManagerOptions {
   onGizmoStateChange?: (state: GizmoState) => void
   /** 사용자에게 알릴 메시지 (기본: window.alert) */
   onNotice?: (message: string) => void
-  isDarkMode?: boolean
 }
 
 const COLORS = { wall: '#F3F4F6', floor: '#E5E6EA' }
 const CAMERA_TARGET = new THREE.Vector3(0, 1.5, 0) // 벽 높이(3)의 중간
 const MOBILE_BREAKPOINT = 450
-const DARK_MODE_EXPOSURE = 2.4
 
 /**
  * three.js 씬 전체(렌더러, 카메라, 조명, 방, 가구, 상호작용, 후처리)를 소유한다.
@@ -92,18 +90,14 @@ export class SceneManager {
     this.controls.update()
 
     // 씬 구성
-    const isDarkMode = options.isDarkMode ?? false
-    this.lights = new Lights(this.scene, isDarkMode)
+    this.lights = new Lights(this.scene)
     this.room = new Room(this.scene)
     this.modelManager = new ModelManager(this.scene)
-    this.modelManager.setDarkMode(isDarkMode)
     this.buildRoom()
 
     // 후처리
     this.composer = new EffectComposer(this.renderer)
-    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera, {
-      exposure: isDarkMode ? DARK_MODE_EXPOSURE : 1,
-    })
+    this.wbmpPass = new RenderWBMPPass(new THREE.Vector2(width, height), this.scene, this.camera)
     this.wbmpPass.renderToScreen = true
     this.composer.addPass(this.wbmpPass)
 
@@ -218,15 +212,8 @@ export class SceneManager {
   }
 
   // ---------------------------------------------------------------------------
-  // 테마 / 크기
+  // 크기
   // ---------------------------------------------------------------------------
-
-  public setDarkMode(isDarkMode: boolean): void {
-    this.lights.setDarkMode(isDarkMode)
-    // 다크 모드 조명은 어두우므로 판화 톤 계산 전에 밝기를 올린다
-    this.wbmpPass.updateParams({ exposure: isDarkMode ? DARK_MODE_EXPOSURE : 1 })
-    this.modelManager.setDarkMode(isDarkMode)
-  }
 
   public getContainerSize(): { width: number; height: number } {
     return this.measureContainer()

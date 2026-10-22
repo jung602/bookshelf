@@ -14,7 +14,10 @@ export abstract class BaseModelManager {
     protected models: Map<string, BaseModel>,
     protected sceneIndex: SceneIndex,
     protected visualizer: BoundingBoxVisualizer,
-  ) {}
+  ) {
+    // 드래그 중인 가구(OVERLAY_LAYER)도 레이캐스트 대상에 포함
+    this.raycaster.layers.enableAll()
+  }
 
   /** 모델 원점에서 모델 바닥면까지의 높이 차 (보통 음수 또는 0) */
   protected getModelBottomOffset(model: BaseModel): number {

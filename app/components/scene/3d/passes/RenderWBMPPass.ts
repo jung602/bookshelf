@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js'
+import { OVERLAY_LAYER, SCENE_LAYER } from '../layers'
 
 /**
  * 렌더 스타일
@@ -93,6 +94,10 @@ export class RenderWBMPPass extends Pass {
   private rgbTarget: THREE.WebGLRenderTarget
   private normalTarget: THREE.WebGLRenderTarget
   private maskTarget: THREE.WebGLRenderTarget // 책 객체 마스크
+  // 드래그 중인 가구 전용 (OVERLAY_LAYER) 컬러/깊이, 노멀
+  private overlayTarget: THREE.WebGLRenderTarget
+  private overlayNormalTarget: THREE.WebGLRenderTarget
+  private overlayActive = false
   private normalMaterial = new THREE.MeshNormalMaterial()
   private maskWhiteMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff })
   private maskBlackMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 })
@@ -115,6 +120,11 @@ export class RenderWBMPPass extends Pass {
     this.rgbTarget.depthTexture.type = THREE.UnsignedShortType
     this.normalTarget = createTarget(x, y, THREE.RGBFormat)
     this.maskTarget = createTarget(x, y)
+    this.overlayTarget = createTarget(x, y)
+    this.overlayTarget.depthTexture = new THREE.DepthTexture(x, y)
+    this.overlayTarget.depthTexture.format = THREE.DepthFormat
+    this.overlayTarget.depthTexture.type = THREE.UnsignedShortType
+    this.overlayNormalTarget = createTarget(x, y, THREE.RGBFormat)
 
     this.material = createMaterial(this.resolution)
     this.fsQuad = new FullScreenQuad(this.material)
@@ -131,6 +141,8 @@ export class RenderWBMPPass extends Pass {
     this.rgbTarget.setSize(w, h)
     this.normalTarget.setSize(w, h)
     this.maskTarget.setSize(w, h)
+    this.overlayTarget.setSize(w, h)
+    this.overlayNormalTarget.setSize(w, h)
     this.material.uniforms.resolution.value.set(w, h, 1 / w, 1 / h)
   }
 
@@ -138,21 +150,38 @@ export class RenderWBMPPass extends Pass {
     Object.assign(this.params, params)
   }
 
+  /** 드래그 중인 가구(OVERLAY_LAYER)가 있는지. 있을 때만 추가 렌더링을 한다. */
+  setOverlayActive(active: boolean) {
+    this.overlayActive = active
+  }
+
   getParams(): WBMPParams {
     return { ...this.params }
   }
 
-  render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget) {
-    // 1) 컬러 + 깊이
-    renderer.setRenderTarget(this.rgbTarget)
+  /** 컬러+깊이, 노멀을 현재 카메라 레이어로 렌더링 */
+  private renderLayer(renderer: THREE.WebGLRenderer, colorTarget: THREE.WebGLRenderTarget, normalTarget: THREE.WebGLRenderTarget) {
+    renderer.setRenderTarget(colorTarget)
     renderer.render(this.scene, this.camera)
 
-    // 2) 노멀
     const previousOverride = this.scene.overrideMaterial
     this.scene.overrideMaterial = this.normalMaterial
-    renderer.setRenderTarget(this.normalTarget)
+    renderer.setRenderTarget(normalTarget)
     renderer.render(this.scene, this.camera)
     this.scene.overrideMaterial = previousOverride
+  }
+
+  render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget) {
+    // 1-2) 씬 레이어: 컬러 + 깊이, 노멀
+    this.camera.layers.set(SCENE_LAYER)
+    this.renderLayer(renderer, this.rgbTarget, this.normalTarget)
+
+    // 드래그 중인 가구는 따로 렌더링해 위에 합성 (자기 깊이/노멀을 유지)
+    if (this.overlayActive) {
+      this.camera.layers.set(OVERLAY_LAYER)
+      this.renderLayer(renderer, this.overlayTarget, this.overlayNormalTarget)
+      this.camera.layers.set(SCENE_LAYER)
+    }
 
     // 3) 책 마스크
     renderer.setRenderTarget(this.maskTarget)
@@ -166,6 +195,10 @@ export class RenderWBMPPass extends Pass {
     u.tNormal.value = this.normalTarget.texture
     u.tDepth.value = this.rgbTarget.depthTexture
     u.tMask.value = this.maskTarget.texture
+    u.tOverlay.value = this.overlayTarget.texture
+    u.tOverlayNormal.value = this.overlayNormalTarget.texture
+    u.tOverlayDepth.value = this.overlayTarget.depthTexture
+    u.hasOverlay.value = this.overlayActive
     u.uStyle.value = STYLE_INDEX[p.style]
     u.ditherStrength.value = p.ditherStrength
     u.ditherScale.value = p.ditherScale
@@ -222,6 +255,9 @@ export class RenderWBMPPass extends Pass {
     this.rgbTarget.dispose()
     this.normalTarget.dispose()
     this.maskTarget.dispose()
+    this.overlayTarget.depthTexture?.dispose()
+    this.overlayTarget.dispose()
+    this.overlayNormalTarget.dispose()
     this.normalMaterial.dispose()
     this.maskWhiteMaterial.dispose()
     this.maskBlackMaterial.dispose()
@@ -237,6 +273,10 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       tNormal: { value: null },
       tDepth: { value: null },
       tMask: { value: null },
+      tOverlay: { value: null },
+      tOverlayNormal: { value: null },
+      tOverlayDepth: { value: null },
+      hasOverlay: { value: false },
       resolution: { value: new THREE.Vector4(resolution.x, resolution.y, 1 / resolution.x, 1 / resolution.y) },
       uStyle: { value: 1 },
       ditherStrength: { value: 0 },
@@ -274,6 +314,10 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       uniform sampler2D tNormal;
       uniform sampler2D tDepth;
       uniform sampler2D tMask;
+      uniform sampler2D tOverlay;       // 드래그 중인 가구 컬러 (알파 = 덮는 영역)
+      uniform sampler2D tOverlayNormal;
+      uniform sampler2D tOverlayDepth;
+      uniform bool hasOverlay;
       uniform vec4 resolution; // (w, h, 1/w, 1/h) - CSS 픽셀
       uniform int uStyle;
       uniform float ditherStrength;
@@ -308,8 +352,22 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         return fract(p.x * p.y);
       }
 
-      vec3 sampleNormal(vec2 offsetPx) { return texture2D(tNormal, vUv + offsetPx * resolution.zw).rgb * 2.0 - 1.0; }
-      float sampleDepth(vec2 offsetPx) { return texture2D(tDepth, vUv + offsetPx * resolution.zw).r; }
+      // 두 레이어 합성: 드래그 중인 가구가 덮는 픽셀은 그 가구의 컬러/깊이/노멀을 쓴다
+      bool inOverlay(vec2 uv) { return hasOverlay && texture2D(tOverlay, uv).a > 0.01; }
+      vec4 sampleColorAt(vec2 uv) { return inOverlay(uv) ? texture2D(tOverlay, uv) : texture2D(tDiffuse, uv); }
+      vec3 sampleNormal(vec2 offsetPx) {
+        vec2 uv = vUv + offsetPx * resolution.zw;
+        return (inOverlay(uv) ? texture2D(tOverlayNormal, uv).rgb : texture2D(tNormal, uv).rgb) * 2.0 - 1.0;
+      }
+      float sampleDepth(vec2 offsetPx) {
+        vec2 uv = vUv + offsetPx * resolution.zw;
+        return inOverlay(uv) ? texture2D(tOverlayDepth, uv).r : texture2D(tDepth, uv).r;
+      }
+      // 두 레이어의 경계는 깊이와 상관없이 항상 외곽선
+      float overlayBoundary(vec2 offsetPx) {
+        if (!hasOverlay) return 0.0;
+        return inOverlay(vUv) != inOverlay(vUv + offsetPx * resolution.zw) ? 1.0 : 0.0;
+      }
 
       // =====================================================================
       // classic: 기존 스타일 그대로
@@ -347,7 +405,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
           for (int y = -1; y <= 1; y++) {
             if (x == 0 && y == 0) continue;
             vec2 o = vec2(float(x), float(y));
-            depthSum += clamp(sampleDepth(o) - d0, 0.0, 1.0);
+            depthSum += clamp(sampleDepth(o) - d0, 0.0, 1.0) + overlayBoundary(o);
             normalSum += 1.0 - abs(dot(n0, sampleNormal(o * 0.3)));
           }
         }
@@ -415,7 +473,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         for (int i = 0; i < 8; i++) {
           float a = float(i) * 0.785398;
           vec2 o = vec2(cos(a), sin(a)) * outlineWidth;
-          depthEdge = max(depthEdge, sampleDepth(o) - d0);
+          depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
           normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
         }
         float isDepthEdge = step(0.00025 / max(depthEdgeStrength, 0.001), depthEdge);
@@ -495,7 +553,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         for (int i = 0; i < 8; i++) {
           float a = float(i) * 0.785398;
           vec2 o = vec2(cos(a), sin(a)) * w;
-          depthEdge = max(depthEdge, sampleDepth(o) - d0);
+          depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
           normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
         }
         return max(step(0.00025 / max(depthEdgeStrength, 0.001), depthEdge), step(0.35, normalEdge));
@@ -541,7 +599,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
 
       // 화면 위치 uv에서 두 판에 들어갈 잉크 양 (A: 면/중간톤, B: 어두운 톤)
       vec2 risoSeparation(vec2 uv) {
-        vec4 t = texture2D(tDiffuse, uv);
+        vec4 t = sampleColorAt(uv);
         if (t.a < 0.01) return vec2(0.0);
         vec3 c = t.rgb;
         float lum = clamp((toGray(c) - 0.55) * contrast * 1.4 + 0.55, 0.0, 1.0);
@@ -576,7 +634,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
       }
 
       void main() {
-        vec4 texel = texture2D(tDiffuse, vUv);
+        vec4 texel = sampleColorAt(vUv);
         bool isBook = texture2D(tMask, vUv).r > 0.5;
         if (uStyle == 3) gl_FragColor = risoStyle(texel, isBook);
         else if (uStyle == 2) gl_FragColor = printStyle(texel, isBook);

@@ -3,6 +3,7 @@ import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js
 import type { ModelManager } from '../models/ModelManager'
 import type { BaseModel, ModelPosition, ModelRotation } from '../../objects/BaseModel'
 import { isWallModel } from '../../objects/modelTypes'
+import { OVERLAY_LAYER, SCENE_LAYER } from '../../layers'
 
 const WALL_DRAG_Y_SCALE = 2.0 // 벽 가구 Y축 드래그 민감도
 const DRAG_THRESHOLD_PX = 5
@@ -26,13 +27,6 @@ interface DragSession {
   moved: boolean // 임계값 이상 움직였는지
 }
 
-interface RenderSnapshot {
-  renderOrder: number
-  onBeforeRender: THREE.Object3D['onBeforeRender']
-  depthTest: boolean
-  depthWrite: boolean
-}
-
 /**
  * 캔버스 포인터 입력(마우스/터치 공통)을 받아 가구 선택, 드래그 이동, 회전을 처리한다.
  */
@@ -44,7 +38,6 @@ export class InteractionManager {
   private activePointerId: number | null = null
   private hoverScheduled = false
   private gizmoState: GizmoState = { visible: false, selectedModelId: null, screenPosition: null }
-  private renderSnapshots = new Map<THREE.Mesh, RenderSnapshot>()
   private readonly dragThreshold = DRAG_THRESHOLD_PX * (window.devicePixelRatio || 1)
 
   constructor(
@@ -53,7 +46,11 @@ export class InteractionManager {
     private modelManager: ModelManager,
     private controls: OrbitControls,
     private onGizmoStateChange?: (state: GizmoState) => void,
+    /** 드래그 중인 가구를 별도 레이어로 그리기 시작/끝낼 때 (후처리 패스에 알림) */
+    private onOverlayChange?: (active: boolean) => void,
   ) {
+    // 드래그 중인 가구(OVERLAY_LAYER)도 레이캐스트 대상에 포함
+    this.raycaster.layers.enableAll()
     const canvas = renderer.domElement
     canvas.addEventListener('pointerdown', this.onPointerDown)
     canvas.addEventListener('pointermove', this.onPointerMove)
@@ -284,37 +281,16 @@ export class InteractionManager {
     return true
   }
 
-  /** 드래그 중인 가구를 다른 물체에 가려지지 않게 맨 위에 그린다. */
+  /**
+   * 드래그 중인 가구를 다른 물체에 가려지지 않게 맨 위에 그린다.
+   * 가구를 OVERLAY 레이어로 옮기면 후처리 패스가 따로 렌더링해서 합성한다.
+   */
   private setModelAlwaysOnTop(model: BaseModel, enabled: boolean): void {
     const object = model.getModel()
     if (!object) return
-
-    object.traverse((child) => {
-      const mesh = child as THREE.Mesh
-      if (!mesh.isMesh) return
-      const material = mesh.material as THREE.Material
-
-      if (enabled) {
-        this.renderSnapshots.set(mesh, {
-          renderOrder: mesh.renderOrder,
-          onBeforeRender: mesh.onBeforeRender,
-          depthTest: material.depthTest,
-          depthWrite: material.depthWrite,
-        })
-        mesh.renderOrder = 999999
-        mesh.onBeforeRender = (renderer) => renderer.clearDepth()
-        material.depthTest = true
-        material.depthWrite = true
-      } else {
-        const snapshot = this.renderSnapshots.get(mesh)
-        if (!snapshot) return
-        mesh.renderOrder = snapshot.renderOrder
-        mesh.onBeforeRender = snapshot.onBeforeRender
-        material.depthTest = snapshot.depthTest
-        material.depthWrite = snapshot.depthWrite
-        this.renderSnapshots.delete(mesh)
-      }
-    })
+    const layer = enabled ? OVERLAY_LAYER : SCENE_LAYER
+    object.traverse((child) => child.layers.set(layer))
+    this.onOverlayChange?.(enabled)
   }
 
   // ---------------------------------------------------------------------------

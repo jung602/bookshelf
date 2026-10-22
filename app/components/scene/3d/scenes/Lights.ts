@@ -15,6 +15,8 @@ export class Lights {
     d.shadow.radius = 5
     d.shadow.blurSamples = 10
 
+    // 드래그 중인 가구를 따로 그리는 레이어에서도 같은 조명을 받도록
+    for (const light of [this.hemisphere, this.directional, this.ambient]) light.layers.enableAll()
     scene.add(this.hemisphere, this.directional, this.ambient)
   }
 

@@ -108,6 +108,7 @@ export class SceneManager {
       this.modelManager,
       this.controls,
       options.onGizmoStateChange,
+      (active) => this.wbmpPass.setOverlayActive(active),
     )
 
     this.animate()

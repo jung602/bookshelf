@@ -363,10 +363,14 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         vec2 uv = vUv + offsetPx * resolution.zw;
         return inOverlay(uv) ? texture2D(tOverlayDepth, uv).r : texture2D(tDepth, uv).r;
       }
-      // 두 레이어의 경계는 깊이와 상관없이 항상 외곽선
+      // 두 레이어의 경계선은 드래그 중인 가구 쪽에만 한 줄 그린다 (평소 실루엣과 같은 굵기)
       float overlayBoundary(vec2 offsetPx) {
         if (!hasOverlay) return 0.0;
-        return inOverlay(vUv) != inOverlay(vUv + offsetPx * resolution.zw) ? 1.0 : 0.0;
+        return inOverlay(vUv) && !inOverlay(vUv + offsetPx * resolution.zw) ? 1.0 : 0.0;
+      }
+      // 장면 픽셀에서 드래그 중인 가구 쪽 이웃은 비교하지 않는다 (경계선이 바깥으로 두 겹 생기지 않게)
+      bool skipNeighbor(vec2 offsetPx) {
+        return hasOverlay && !inOverlay(vUv) && inOverlay(vUv + offsetPx * resolution.zw);
       }
 
       // =====================================================================
@@ -405,6 +409,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
           for (int y = -1; y <= 1; y++) {
             if (x == 0 && y == 0) continue;
             vec2 o = vec2(float(x), float(y));
+            if (skipNeighbor(o)) continue;
             depthSum += clamp(sampleDepth(o) - d0, 0.0, 1.0) + overlayBoundary(o);
             normalSum += 1.0 - abs(dot(n0, sampleNormal(o * 0.3)));
           }
@@ -473,6 +478,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         for (int i = 0; i < 8; i++) {
           float a = float(i) * 0.785398;
           vec2 o = vec2(cos(a), sin(a)) * outlineWidth;
+          if (skipNeighbor(o)) continue;
           depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
           normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
         }
@@ -553,6 +559,7 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
         for (int i = 0; i < 8; i++) {
           float a = float(i) * 0.785398;
           vec2 o = vec2(cos(a), sin(a)) * w;
+          if (skipNeighbor(o)) continue;
           depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
           normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
         }

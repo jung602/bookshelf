@@ -480,7 +480,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
           vec2 o = vec2(cos(a), sin(a)) * outlineWidth;
           if (skipNeighbor(o)) continue;
           depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
-          normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
+          // 노멀 선은 한쪽에만: 절반 방향만 보고, 이웃이 더 앞에 있으면(= 내가 뒤쪽 면) 건너뛴다
+          if (i < 4) {
+            vec2 on = o * 0.5;
+            if (sampleDepth(on) >= d0 - 0.00004) normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(on)));
+          }
         }
         float isDepthEdge = step(0.00025 / max(depthEdgeStrength, 0.001), depthEdge);
         float isNormalEdge = step(0.35, normalEdge);
@@ -561,7 +565,11 @@ function createMaterial(resolution: THREE.Vector2): THREE.ShaderMaterial {
           vec2 o = vec2(cos(a), sin(a)) * w;
           if (skipNeighbor(o)) continue;
           depthEdge = max(depthEdge, max(sampleDepth(o) - d0, overlayBoundary(o)));
-          normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(o * 0.5)));
+          // 노멀 선은 한쪽에만: 절반 방향만 보고, 이웃이 더 앞에 있으면(= 내가 뒤쪽 면) 건너뛴다
+          if (i < 4) {
+            vec2 on = o * 0.5;
+            if (sampleDepth(on) >= d0 - 0.00004) normalEdge = max(normalEdge, 1.0 - dot(n0, sampleNormal(on)));
+          }
         }
         return max(step(0.00025 / max(depthEdgeStrength, 0.001), depthEdge), step(0.35, normalEdge));
       }

@@ -109,6 +109,7 @@ export class SceneManager {
       this.controls,
       options.onGizmoStateChange,
       (active) => this.wbmpPass.setOverlayActive(active),
+      this.notify,
     )
 
     this.animate()
@@ -186,6 +187,7 @@ export class SceneManager {
 
   /** 가구를 씬에 추가한다. 실패 시 사용자에게 보여줄 메시지를 담은 Error를 던진다. */
   public async addModel(model: BaseModel): Promise<string> {
+    this.modelManager.setViewPosition(this.camera.position)
     return this.modelManager.addModel(model)
   }
 

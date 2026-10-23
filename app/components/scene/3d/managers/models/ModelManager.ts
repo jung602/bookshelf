@@ -43,21 +43,13 @@ export class ModelManager {
     const model = this.models.get(modelId)
     if (!model) return
 
-    // 지우기 전에, 이 가구가 받치고 있던 가구를 찾아둔다
-    const affected = this.floorManager.findModelsAffectedByRemoval(modelId)
-
     model.removeFromScene(this.scene)
     model.dispose()
     this.models.delete(modelId)
     this.visualizer.remove(modelId)
 
-    if (affected.length > 0) {
-      this.floorManager.recalculateAffectedModelPositions(affected)
-    } else if (!isWallModel(model)) {
-      // 폴백: 바닥 가구가 빠졌으면 남은 바닥 가구 전체를 재검증
-      const remaining = [...this.models.values()].filter((m) => !isWallModel(m)).map((m) => m.getId())
-      this.floorManager.recalculateAffectedModelPositions(remaining)
-    }
+    // 이 가구 위에 올려져 있던 물건은 아래로 떨어진다
+    this.floorManager.handleRemoval(modelId)
   }
 
   public getModel(modelId: string): BaseModel | undefined {
@@ -71,6 +63,16 @@ export class ModelManager {
   /** 레이캐스트용 가구 메시 목록 */
   public collectModelMeshes(filter?: (model: BaseModel) => boolean): THREE.Mesh[] {
     return collectModelMeshes(this.models, filter)
+  }
+
+  /** 새 벽 가구를 카메라에서 보이는 벽에 먼저 놓도록 */
+  public setViewPosition(position: THREE.Vector3): void {
+    this.wallManager.setViewPosition(position)
+  }
+
+  /** 벽 메시 (벽 가구 드래그 시 레이캐스트 대상) */
+  public getWallMeshes(): THREE.Mesh[] {
+    return this.sceneIndex.getWallMeshes()
   }
 
   public getFloorManager(): FloorModelManager {

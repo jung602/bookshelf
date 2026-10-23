@@ -2,7 +2,6 @@ import * as THREE from 'three'
 import type { BaseModel } from '../../objects/BaseModel'
 import type { SceneIndex } from '../SceneIndex'
 import type { BoundingBoxVisualizer } from '../visualization/BoundingBoxVisualizer'
-import { calculateBoundingBox } from '../visualization/BoundingBoxUtils'
 
 /** 바닥 가구/벽 가구 매니저가 함께 쓰는 상태와 헬퍼 */
 export abstract class BaseModelManager {
@@ -19,23 +18,7 @@ export abstract class BaseModelManager {
     this.raycaster.layers.enableAll()
   }
 
-  /** 모델 원점에서 모델 바닥면까지의 높이 차 (보통 음수 또는 0) */
-  protected getModelBottomOffset(model: BaseModel): number {
-    const custom = model.getCustomBoundingBox()
-    if (custom) return custom.offsetY
-    const box = calculateBoundingBox(model)
-    return box ? box.min.y - model.getPosition().y : 0
-  }
-
-  /** (x, z) 바로 아래 바닥 높이. 바닥이 없으면 0 */
-  public getFloorHeight(x: number, z: number): number {
-    const floorMeshes = this.sceneIndex.getFloorMeshes()
-    if (floorMeshes.length === 0) return 0
-    this.raycaster.set(new THREE.Vector3(x, 100, z), BaseModelManager.DOWN)
-    return this.raycaster.intersectObjects(floorMeshes, false)[0]?.point.y ?? 0
-  }
-
-  /** 아래로 레이를 쏴서 맞은 목록 (바닥 + 선택적으로 다른 가구) */
+  /** 아래로 레이를 쏴서 맞은 목록 */
   protected raycastDown(x: number, z: number, originY: number, targets: THREE.Object3D[]): THREE.Intersection[] {
     this.raycaster.set(new THREE.Vector3(x, originY, z), BaseModelManager.DOWN)
     return this.raycaster.intersectObjects(targets, false)

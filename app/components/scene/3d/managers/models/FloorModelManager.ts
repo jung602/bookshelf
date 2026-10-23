@@ -1,11 +1,58 @@
-import type * as THREE from 'three'
-import type { BaseModel, ModelPosition } from '../../objects/BaseModel'
+import * as THREE from 'three'
+import type { BaseModel, ModelPosition, ModelRotation } from '../../objects/BaseModel'
 import { isRugModel, isWallModel, RUG_LIFT } from '../../objects/modelTypes'
 import { BaseModelManager } from './BaseModelManager'
-import { calculateBoundingBox } from '../visualization/BoundingBoxUtils'
+import {
+  calculateBoundingBox,
+  footprintAt,
+  footprintsOverlap,
+  getBottomOffset,
+  heightsOverlap,
+  type Footprint,
+} from '../visualization/BoundingBoxUtils'
+import type { FloorBounds } from '../SceneIndex'
 
 type XZ = { x: number; z: number }
-type Bounds = { minX: number; maxX: number; minZ: number; maxZ: number }
+
+/** 놓일 자리: 위치와 받쳐주는 가구 (null이면 바닥) */
+export interface Spot {
+  x: number
+  y: number
+  z: number
+  supporterId: string | null
+}
+
+interface Cargo {
+  model: BaseModel
+  /** 옮기는 가구 기준 상대 위치 */
+  offset: THREE.Vector3
+  startPosition: ModelPosition
+  startRotation: ModelRotation
+}
+
+/** 가구 한 개(와 그 위에 올려진 물건들)를 옮기는 동안의 상태 */
+export interface MoveSession {
+  model: BaseModel
+  startPosition: ModelPosition
+  startRotation: ModelRotation
+  startSupporterId: string | null
+  /** 위에 올려져 함께 움직이는 가구들 (아래층부터) */
+  cargo: Cargo[]
+  /** 충돌·지지 판정에서 뺄 가구 (자기 자신 + 짐) */
+  exclude: Set<string>
+}
+
+interface Other {
+  id: string
+  model: BaseModel
+  fp: Footprint
+}
+
+const FLOOR_Y = 0
+/** 빈자리 탐색 간격 (m) */
+const SEARCH_STEP = 0.05
+/** 드롭한 자리가 막혔을 때 근처를 찾아보는 반경 (m) */
+const NEAR_RADIUS = 1.2
 
 /** 다른 가구를 올려둘 수 없는 가구 */
 const UNSUPPORTABLE_TYPES = new Set(['floorlamp', 'guitar', 'tv', 'synthesizer', 'camera'])
@@ -32,33 +79,51 @@ const RELAXED_SUPPORT: Record<string, { overlap: number; area: number }> = {
 }
 const DEFAULT_SUPPORT = { overlap: 0.3, area: 0.8 }
 
-/** 이동/삭제 시 영향 범위 (m) */
-const INFLUENCE_RADIUS = 3.0
-
 /**
- * 바닥 가구 배치 규칙: 바닥 위 유효 위치 탐색, 충돌 회피, 가구 위에 쌓기(지지 관계).
+ * 바닥 가구 배치 엔진.
+ *
+ * - 가구는 바닥 칸 위에만 놓이고, 다른 가구와 겹치지 않는다 (원기둥 가구는 원으로 판정)
+ * - 받칠 수 있는 가구 위에는 쌓인다. 누가 누구를 받치는지 기록해 두고,
+ *   받치는 가구를 옮기거나 돌리면 위의 물건이 함께 움직이고, 지우면 아래로 떨어진다
  */
 export class FloorModelManager extends BaseModelManager {
+  private supporterOf = new Map<string, string | null>()
+
   // ---------------------------------------------------------------------------
-  // 추가
+  // 추가 / 제거
   // ---------------------------------------------------------------------------
 
-  /** 로드된 모델을 바닥의 빈자리(중앙에서 가까운 순)에 놓는다. */
+  /** 로드된 모델을 바닥 중앙에서 가까운 빈자리에 놓는다 (가능하면 바닥에 직접). */
   public placeNewModel(model: BaseModel): void {
     if (!this.hasFloorMeshes()) {
       throw new Error('바닥을 먼저 생성해주세요. 모델은 바닥이 있어야만 배치할 수 있습니다.')
     }
-    const position = this.findOptimalPlacement(model)
-    if (!position) {
+    const exclude = new Set([model.getId()])
+    const spot =
+      this.findSpot(model, undefined, exclude, { groundOnly: true }) ?? this.findSpot(model, undefined, exclude)
+    if (!spot) {
       throw new Error('바닥이 너무 좁아서 가구를 배치할 수 없습니다. 바닥을 넓히거나 다른 가구를 제거해주세요.')
     }
-    model.setPosition(position)
+    model.setPosition(spot)
+    this.supporterOf.set(model.getId(), spot.supporterId)
 
     // 러그는 가구보다 먼저 그려 밑에 깔리게 한다
     if (isRugModel(model)) {
       model.getModel()?.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) child.renderOrder = -1
       })
+    }
+  }
+
+  /** 가구가 지워진 뒤 호출: 그 위에 있던 물건들을 아래로 떨어뜨린다. */
+  public handleRemoval(modelId: string): void {
+    this.supporterOf.delete(modelId)
+    const fallen = [...this.models.values()]
+      .filter((m) => this.supporterOf.get(m.getId()) === modelId)
+      .sort((a, b) => a.getPosition().y - b.getPosition().y)
+    for (const model of fallen) {
+      this.supporterOf.set(model.getId(), null)
+      this.resettle(model)
     }
   }
 
@@ -74,68 +139,49 @@ export class FloorModelManager extends BaseModelManager {
     return this.sceneIndex.getFloorMeshes()
   }
 
-  public getFloorBounds(): Bounds | null {
+  public getFloorBounds(): FloorBounds | null {
     return this.sceneIndex.getFloorBounds()
   }
 
-  public hasFloorAt(x: number, z: number): boolean {
-    return this.raycastDown(x, z, 1, this.sceneIndex.getFloorMeshes()).length > 0
-  }
-
-  /** 모델 AABB의 샘플 지점이 모두 바닥 위에 있는지 (L자/T자 바닥의 빈 칸 감지) */
+  /** 가구 발자국 전체가 바닥 칸 위에 있는지 */
   public canPlaceOnFloor(model: BaseModel, x: number, z: number): boolean {
-    if (!this.hasFloorAt(x, z)) return false
-    const box = calculateBoundingBox(model, x, z)
-    if (!box) return false
-    return sampleFootprint(box).every((p) => this.hasFloorAt(p.x, p.z))
+    const fp = footprintAt(model, x, z)
+    return !!fp && this.sceneIndex.isRectOnFloor(fp.minX, fp.maxX, fp.minZ, fp.maxZ)
   }
 
   // ---------------------------------------------------------------------------
-  // 높이 계산
+  // 지지 관계
   // ---------------------------------------------------------------------------
 
-  /** 바닥만 고려한 모델 Y */
-  public calculateModelFloorY(model: BaseModel, x?: number, z?: number): number {
-    const pos = model.getPosition()
-    return this.getFloorHeight(x ?? pos.x, z ?? pos.z) - this.getModelBottomOffset(model)
+  public getSupporterId(modelId: string): string | null {
+    return this.supporterOf.get(modelId) ?? null
   }
 
-  /** 바닥과 지지 가능한 다른 가구 표면 중 가장 높은 곳에 놓였을 때의 Y */
-  public calculateSurfaceY(model: BaseModel, x: number, z: number, excludeModelIds: string[] = []): number {
-    const bottomOffset = this.getModelBottomOffset(model)
-    const targets = [
-      ...this.collectMeshes((other) => other !== model && !excludeModelIds.includes(other.getId())),
-      ...this.sceneIndex.getFloorMeshes(),
-    ]
-
-    let best = -Infinity
-    for (const hit of this.raycastDown(x, z, 10, targets)) {
-      if (hit.object.userData.isFloor) {
-        best = Math.max(best, hit.point.y)
-        continue
+  /** 이 가구 위에 (직간접적으로) 올려진 가구들, 아래층부터 */
+  public dependentsOf(modelId: string): BaseModel[] {
+    const result: BaseModel[] = []
+    let frontier = [modelId]
+    while (frontier.length > 0) {
+      const next: string[] = []
+      for (const [id, supporter] of this.supporterOf) {
+        if (supporter && frontier.includes(supporter)) {
+          const model = this.models.get(id)
+          if (model && !result.includes(model)) {
+            result.push(model)
+            next.push(id)
+          }
+        }
       }
-      const surface = this.models.get(hit.object.userData.modelId)
-      if (surface && this.canModelSupportAnother(surface, model, x, z)) best = Math.max(best, hit.point.y)
+      frontier = next
     }
-    return (best > -Infinity ? best : this.getFloorHeight(x, z)) - bottomOffset
+    return result
   }
-
-  /** (x, z)에 놓였을 때의 최종 Y. 러그는 항상 바닥에 붙여 살짝 띄운다. */
-  public restingY(model: BaseModel, x: number, z: number, excludeModelIds: string[] = []): number {
-    return isRugModel(model)
-      ? this.calculateModelFloorY(model, x, z) + RUG_LIFT
-      : this.calculateSurfaceY(model, x, z, excludeModelIds)
-  }
-
-  // ---------------------------------------------------------------------------
-  // 지지 관계 / 충돌
-  // ---------------------------------------------------------------------------
 
   /** supportModel 위에 targetModel을 (targetX, targetZ)로 올려둘 수 있는지 */
   public canModelSupportAnother(supportModel: BaseModel, targetModel: BaseModel, targetX: number, targetZ: number): boolean {
     if (!supportModel.getModel() || !targetModel.getModel()) return false
-    if (isWallModel(targetModel) || isRugModel(targetModel)) return false // 러그는 가구 위에 못 올라감
-    if (isRugModel(supportModel)) return true // 러그는 모든 가구를 지지
+    if (isWallModel(supportModel) || isWallModel(targetModel) || isRugModel(targetModel)) return false // 러그는 가구 위에 못 올라감
+    if (isRugModel(supportModel)) return true // 러그는 모든 가구를 받친다
 
     const supportType = supportModel.getType()
     const targetType = targetModel.getType()
@@ -159,294 +205,296 @@ export class FloorModelManager extends BaseModelManager {
     if ((xOverlap * zOverlap) / targetArea < rule.overlap) return false
     if (supportArea < targetArea * rule.area) return false
 
-    // 대상의 중심이 지지 가구 위에 있어야 함
+    // 대상의 중심이 받치는 가구 위에 있어야 한다
     const cx = (targetBox.min.x + targetBox.max.x) / 2
     const cz = (targetBox.min.z + targetBox.max.z) / 2
     return cx >= supportBox.min.x && cx <= supportBox.max.x && cz >= supportBox.min.z && cz <= supportBox.max.z
   }
 
-  /** (x, z)에 놓으면 다른 가구와 겹치는지 (러그와의 겹침, 지지 관계는 허용) */
-  public hasCollisionWithExistingModels(model: BaseModel, x: number, z: number): boolean {
-    const testBox = calculateBoundingBox(model, x, z)
-    if (!testBox) return false
-    const testIsRug = isRugModel(model)
+  // ---------------------------------------------------------------------------
+  // 높이 / 충돌 / 유효성
+  // ---------------------------------------------------------------------------
 
-    for (const other of this.models.values()) {
-      if (other === model) continue
-      const otherBox = calculateBoundingBox(other)
-      if (!otherBox || !boxesTouch(testBox, otherBox)) continue
-      if (testIsRug || isRugModel(other)) continue
-      if (!this.canModelSupportAnother(other, model, x, z)) return true
+  /** (x, z)에 내려놓았을 때 앉게 되는 높이와 받쳐주는 가구 */
+  public restingAt(model: BaseModel, x: number, z: number, exclude = new Set([model.getId()]), others = this.others(exclude)): Spot {
+    const bottom = getBottomOffset(model)
+    if (isRugModel(model)) return { x, z, y: FLOOR_Y + RUG_LIFT - bottom, supporterId: null }
+
+    const fp = footprintAt(model, x, z)
+    let top = FLOOR_Y
+    let supporterId: string | null = null
+    if (fp) {
+      for (const other of others) {
+        if (isWallModel(other.model) || !footprintsOverlap(fp, other.fp, 0)) continue
+        if (!this.canModelSupportAnother(other.model, model, x, z)) continue
+        const surface = this.surfaceTop(other, fp)
+        if (surface !== null && surface > top) {
+          top = surface
+          supporterId = other.id
+        }
+      }
+    }
+    return { x, z, y: top - bottom, supporterId }
+  }
+
+  /** spot에 놓으면 다른 가구와 부딪히는지 (러그, 받쳐주는 가구들과의 겹침은 허용) */
+  public collidesAt(model: BaseModel, spot: Spot, others: Other[]): boolean {
+    if (isRugModel(model)) return false
+    const fp = footprintAt(model, spot.x, spot.z, spot.y)
+    if (!fp) return false
+
+    const supporters = new Set<string>()
+    for (let id = spot.supporterId; id && !supporters.has(id); id = this.supporterOf.get(id) ?? null) supporters.add(id)
+
+    for (const other of others) {
+      if (supporters.has(other.id) || isRugModel(other.model)) continue
+      if (footprintsOverlap(fp, other.fp) && heightsOverlap(fp, other.fp)) return true
     }
     return false
   }
 
-  // ---------------------------------------------------------------------------
-  // 위치 탐색
-  // ---------------------------------------------------------------------------
-
-  /** 바닥 중앙에서 바깥으로 나선형 탐색해 첫 번째 유효 위치 (Y 포함) */
-  public findOptimalPlacement(model: BaseModel): ModelPosition | null {
-    const pos = this.findValidPosition(model, { gridSize: 0.2, stepMultiplier: 6 })
-    return pos ? { x: pos.x, y: this.restingY(model, pos.x, pos.z), z: pos.z } : null
+  /** (x, z)에 놓을 수 있으면 그 자리를, 아니면 null */
+  public validSpotAt(model: BaseModel, x: number, z: number, exclude: Set<string>, others = this.others(exclude)): Spot | null {
+    if (!this.canPlaceOnFloor(model, x, z)) return null
+    const spot = this.restingAt(model, x, z, exclude, others)
+    return this.collidesAt(model, spot, others) ? null : spot
   }
 
-  /** 주어진 지점 근처의 유효 위치 */
-  public findNearestValidPositionNear(model: BaseModel, x: number, z: number): XZ | null {
-    return this.findValidPosition(model, { center: { x, z }, gridSize: 0.1, stepMultiplier: 8 })
-  }
+  /**
+   * near에서 가까운 순으로 놓을 수 있는 자리를 찾는다 (없으면 바닥 중앙 기준).
+   * groundOnly면 다른 가구 위가 아닌 바닥(러그 포함)에 놓이는 자리만.
+   */
+  public findSpot(
+    model: BaseModel,
+    near?: XZ,
+    exclude = new Set([model.getId()]),
+    options: { groundOnly?: boolean; maxRadius?: number } = {},
+  ): Spot | null {
+    const range = this.centerRange(model)
+    if (!range) return null
+    const center = near ?? { x: (range.minX + range.maxX) / 2, z: (range.minZ + range.maxZ) / 2 }
+    const others = this.others(exclude)
+    const maxR2 = options.maxRadius !== undefined ? options.maxRadius ** 2 : Infinity
 
-  private findValidPosition(model: BaseModel, options: { center?: XZ; gridSize: number; stepMultiplier: number }): XZ | null {
-    const bounds = this.getFloorBounds()
-    if (!bounds) return null
-    const center = options.center ?? { x: (bounds.minX + bounds.maxX) / 2, z: (bounds.minZ + bounds.maxZ) / 2 }
+    // 탐색 격자 + 범위 양 끝 (벽에 딱 붙는 자리)
+    const xs = axisSamples(range.minX, range.maxX)
+    const zs = axisSamples(range.minZ, range.maxZ)
+    const candidates: { x: number; z: number; d: number }[] = []
+    for (const x of xs) {
+      for (const z of zs) {
+        const d = (x - center.x) ** 2 + (z - center.z) ** 2
+        if (d <= maxR2) candidates.push({ x, z, d })
+      }
+    }
+    // 정확한 위치(드롭 지점)도 후보에 넣는다
+    if (near && near.x >= range.minX && near.x <= range.maxX && near.z >= range.minZ && near.z <= range.maxZ) {
+      candidates.push({ x: near.x, z: near.z, d: -1 })
+    }
+    candidates.sort((a, b) => a.d - b.d)
 
-    for (const pos of spiralPositions(bounds, center, options.gridSize, options.stepMultiplier)) {
-      if (this.canPlaceOnFloor(model, pos.x, pos.z) && !this.hasCollisionWithExistingModels(model, pos.x, pos.z)) return pos
+    for (const c of candidates) {
+      const spot = this.validSpotAt(model, c.x, c.z, exclude, others)
+      if (!spot) continue
+      if (options.groundOnly && spot.supporterId && !isRugModel(this.models.get(spot.supporterId)!)) continue
+      return spot
     }
     return null
   }
 
-  /** 바닥 경계 안으로 밀어 넣은 (x, z) */
-  public clampToBounds(model: BaseModel, x: number, z: number): XZ {
-    const bounds = this.getFloorBounds()
-    const box = bounds && calculateBoundingBox(model, x, z)
-    if (!bounds || !box) return { x, z }
-
-    let cx = x
-    let cz = z
-    if (box.min.x < bounds.minX) cx += bounds.minX - box.min.x
-    else if (box.max.x > bounds.maxX) cx -= box.max.x - bounds.maxX
-    if (box.min.z < bounds.minZ) cz += bounds.minZ - box.min.z
-    else if (box.max.z > bounds.maxZ) cz -= box.max.z - bounds.maxZ
-    return { x: cx, z: cz }
-  }
-
-  /** (x, z)에 바로 놓되, 겹치면 근처 빈자리로 민다. */
-  public placeOnFloor(model: BaseModel, x: number, z: number): void {
-    if (!this.canPlaceOnFloor(model, x, z)) {
-      throw new Error('Cannot place furniture at this position - no valid floor')
+  /** 가구 중심이 갈 수 있는 범위 (발자국이 바닥 경계 안에 들어오도록) */
+  public clampToFloor(model: BaseModel, x: number, z: number): XZ {
+    const range = this.centerRange(model)
+    if (!range) return { x, z }
+    return {
+      x: THREE.MathUtils.clamp(x, range.minX, Math.max(range.minX, range.maxX)),
+      z: THREE.MathUtils.clamp(z, range.minZ, Math.max(range.minZ, range.maxZ)),
     }
-    let target: XZ = { x, z }
-    if (this.hasCollisionWithExistingModels(model, x, z)) {
-      target = this.findNearestValidPositionNear(model, x, z) ?? target
-    }
-    model.setPosition({ x: target.x, y: this.restingY(model, target.x, target.z), z: target.z })
-  }
-
-  /** 드래그로 놓은 위치를 경계 → 바닥 유효성 → 충돌 순으로 보정하고 Y를 계산한다. */
-  public calculateAdjustedPosition(model: BaseModel, newX: number, newY: number, newZ: number): ModelPosition {
-    const current = model.getPosition()
-    const keepCurrent = { x: current.x, y: Math.max(0, current.y), z: current.z }
-    if (!model.getModel()) return { x: newX, y: Math.max(0, newY), z: newZ }
-    if (!this.hasFloorMeshes()) return keepCurrent
-
-    let { x, z } = this.clampToBounds(model, newX, newZ)
-
-    if (!this.canPlaceOnFloor(model, x, z)) {
-      const near = this.findNearestValidPositionNear(model, x, z)
-      if (!near) return keepCurrent
-      ;({ x, z } = near)
-    }
-
-    if (this.hasCollisionWithExistingModels(model, x, z)) {
-      const near = this.findNearestValidPositionNear(model, x, z)
-      if (near) ({ x, z } = near)
-    }
-
-    return { x, y: Math.max(0, this.restingY(model, x, z)), z }
   }
 
   // ---------------------------------------------------------------------------
-  // 재배치 (이동/삭제/바닥 변경 후)
+  // 이동 / 회전
   // ---------------------------------------------------------------------------
 
-  /** 가구를 옮긴 뒤, 그 가구가 받치고 있었거나 새로 받치게 된 가구들의 높이를 다시 계산한다. */
-  public recalculateOtherModelPositions(movedModelId: string, previousPosition?: ModelPosition): void {
-    const moved = this.models.get(movedModelId)
-    if (!moved) return
-    const current = moved.getPosition()
-    const affected: string[] = []
-
-    this.models.forEach((model, id) => {
-      if (id === movedModelId || isWallModel(model)) return // 벽 가구는 항상 벽에 붙어 있음
-      const p = model.getPosition()
-
-      // 지금 위치에서 받치고 있는 가구
-      const aboveNow = p.y > current.y + 0.1 && horizontalDistance(p, current) <= INFLUENCE_RADIUS
-      if (aboveNow && this.canModelSupportAnother(moved, model, p.x, p.z)) {
-        affected.push(id)
-        return
+  /** 옮기기 시작: 위에 올려진 물건을 함께 데려간다 */
+  public beginMove(model: BaseModel): MoveSession {
+    const origin = model.getPosition()
+    const cargo = this.dependentsOf(model.getId()).map<Cargo>((m) => {
+      const p = m.getPosition()
+      return {
+        model: m,
+        offset: new THREE.Vector3(p.x - origin.x, p.y - origin.y, p.z - origin.z),
+        startPosition: p,
+        startRotation: m.getRotation(),
       }
-
-      // 이전 위치에서 받치고 있던 가구 (이동한 가구를 잠시 이전 위치로 되돌려 판정)
-      if (!previousPosition) return
-      const abovePrevious = p.y > previousPosition.y + 0.1 && horizontalDistance(p, previousPosition) <= INFLUENCE_RADIUS
-      if (!abovePrevious) return
-      moved.setPosition(previousPosition)
-      const wasSupported = this.canModelSupportAnother(moved, model, p.x, p.z)
-      moved.setPosition(current)
-      if (wasSupported) affected.push(id)
     })
-
-    this.recalculateAffectedModelPositions(affected)
-  }
-
-  /** removedModelId를 지우면 받침을 잃는 가구 목록 (지우기 전에 호출) */
-  public findModelsAffectedByRemoval(removedModelId: string): string[] {
-    const removed = this.models.get(removedModelId)
-    if (!removed) return []
-    const removedPos = removed.getPosition()
-    const affected: string[] = []
-
-    this.models.forEach((model, id) => {
-      if (id === removedModelId || isWallModel(model)) return
-      const p = model.getPosition()
-      const distance = horizontalDistance(p, removedPos)
-      if (distance > INFLUENCE_RADIUS) return
-
-      const heightDiff = p.y - removedPos.y
-      if (heightDiff <= 0.005) return
-
-      const supported = this.canModelSupportAnother(removed, model, p.x, p.z)
-      const suspiciouslyClose = distance < 1.0 && heightDiff > 0.1 && heightDiff < 1.0
-      if ((supported || suspiciouslyClose) && !this.hasAlternativeSupport(model, removedModelId)) affected.push(id)
-    })
-    return affected
-  }
-
-  private hasAlternativeSupport(target: BaseModel, excludeModelId: string): boolean {
-    const p = target.getPosition()
-    if (this.canPlaceOnFloor(target, p.x, p.z)) return true
-
-    for (const [id, model] of this.models) {
-      if (id === excludeModelId || model === target || isWallModel(model)) continue
-      if (model.getPosition().y < p.y - 0.01 && this.canModelSupportAnother(model, target, p.x, p.z)) return true
+    return {
+      model,
+      startPosition: origin,
+      startRotation: model.getRotation(),
+      startSupporterId: this.getSupporterId(model.getId()),
+      cargo,
+      exclude: new Set([model.getId(), ...cargo.map((c) => c.model.getId())]),
     }
-    return false
   }
 
-  private hasSupportingModel(target: BaseModel, x: number, z: number, excludeModelIds: string[]): boolean {
-    for (const [id, model] of this.models) {
-      if (excludeModelIds.includes(id) || model === target || isWallModel(model) || !model.isModelLoaded()) continue
-      if (this.canModelSupportAnother(model, target, x, z)) return true
-    }
-    return false
+  /** 끄는 중: (x, z) 아래 표면(바닥 또는 받칠 수 있는 가구) 위로 따라 움직인다 */
+  public previewMove(session: MoveSession, x: number, z: number): Spot {
+    const clamped = this.clampToFloor(session.model, x, z)
+    const spot = this.restingAt(session.model, clamped.x, clamped.z, session.exclude)
+    this.applyMove(session, spot)
+    return spot
   }
 
-  /** 주어진 가구들을 아래에서 위 순서로 다시 앉힌다. */
-  public recalculateAffectedModelPositions(modelIds: string[]): void {
-    const models = modelIds
-      .map((id) => this.models.get(id))
-      .filter((m): m is BaseModel => !!m && m.isModelLoaded())
-      .sort((a, b) => a.getPosition().y - b.getPosition().y)
+  /**
+   * 내려놓기: 지금 자리가 막혔으면 근처 빈자리로, 그것도 없으면 원래 자리로 되돌린다.
+   * 옮겨졌으면 true.
+   */
+  public commitMove(session: MoveSession): boolean {
+    const p = session.model.getPosition()
+    const spot =
+      this.validSpotAt(session.model, p.x, p.z, session.exclude) ??
+      this.findSpot(session.model, { x: p.x, z: p.z }, session.exclude, { maxRadius: NEAR_RADIUS })
 
-    for (const model of models) {
-      const id = model.getId()
-      const p = model.getPosition()
-      try {
-        if (this.hasSupportingModel(model, p.x, p.z, [id]) || this.canPlaceOnFloor(model, p.x, p.z)) {
-          model.setPosition({ x: p.x, y: this.restingY(model, p.x, p.z, [id]), z: p.z })
-        } else {
-          const near = this.findNearestValidPositionNear(model, p.x, p.z)
-          const next = near ? { x: near.x, y: this.restingY(model, near.x, near.z, [id]), z: near.z } : this.findOptimalPlacement(model)
-          if (next) model.setPosition(next)
-        }
-      } catch {
-        // 계산 실패 시 바닥 높이로 복원
-        model.setPosition({ y: this.calculateModelFloorY(model, p.x, p.z) + (isRugModel(model) ? RUG_LIFT : 0) })
-      }
-      this.visualizer.update(model)
+    if (!spot) {
+      this.cancelMove(session)
+      return false
     }
+
+    this.applyMove(session, spot)
+    this.supporterOf.set(session.model.getId(), spot.supporterId)
+    this.settleCargo(session)
+    this.visualizer.update(session.model)
+    return true
+  }
+
+  /** 옮기기 취소: 가구와 짐을 처음 상태로 */
+  public cancelMove(session: MoveSession): void {
+    session.model.setRotation(session.startRotation)
+    session.model.setPosition(session.startPosition)
+    for (const c of session.cargo) {
+      c.model.setRotation(c.startRotation)
+      c.model.setPosition(c.startPosition)
+    }
+  }
+
+  /** 90도 회전. 위에 올려진 물건도 같이 돈다. 회전한 모양으로 놓을 곳이 없으면 되돌리고 false. */
+  public rotate(model: BaseModel, direction: 1 | -1): boolean {
+    const session = this.beginMove(model)
+    model.rotateY90(direction)
+    const angle = (direction * Math.PI) / 2
+    for (const c of session.cargo) {
+      c.offset.applyAxisAngle(UP, angle)
+      c.model.setRotation({ y: c.model.getRotation().y + angle })
+    }
+    this.applyMove(session, session.startPosition)
+    return this.commitMove(session)
+  }
+
+  /** 지금 자리에 다시 내려놓는다 (아래가 바뀌었을 때) */
+  public resettle(model: BaseModel): boolean {
+    const session = this.beginMove(model)
+    const p = model.getPosition()
+    this.previewMove(session, p.x, p.z)
+    if (this.commitMove(session)) return true
+    // 근처에 자리가 없으면 바닥 어디든
+    const spot = this.findSpot(model, { x: p.x, z: p.z }, session.exclude)
+    if (!spot) return false
+    this.applyMove(session, spot)
+    this.supporterOf.set(model.getId(), spot.supporterId)
+    this.settleCargo(session)
+    return true
   }
 
   /** 바닥 모양이 바뀐 뒤 가구를 다시 앉힌다. 놓을 곳이 없는 가구 id 목록을 돌려준다. */
   public repositionModelsAfterFloorChange(): string[] {
-    const floorModels = [...this.models.values()].filter((m) => !isWallModel(m))
+    const floorModels = [...this.models.values()].filter((m) => !isWallModel(m) && m.isModelLoaded())
     if (!this.hasFloorMeshes()) return floorModels.map((m) => m.getId())
 
-    const toDelete: string[] = []
-    floorModels
-      .filter((m) => m.isModelLoaded())
-      .sort((a, b) => a.getPosition().y - b.getPosition().y) // 아래에서 위 순서
-      .forEach((model) => {
-        const p = model.getPosition()
-        let next: ModelPosition | null = null
-        if (this.canPlaceOnFloor(model, p.x, p.z)) {
-          next = { x: p.x, y: this.restingY(model, p.x, p.z), z: p.z }
-        } else {
-          const near = this.findNearestValidPositionNear(model, p.x, p.z)
-          next = near ? { x: near.x, y: this.restingY(model, near.x, near.z), z: near.z } : this.findOptimalPlacement(model)
-        }
+    // 바닥에 직접 놓인 가구부터 (위에 올려진 물건은 함께 움직인다)
+    const roots = floorModels
+      .filter((m) => !this.models.has(this.getSupporterId(m.getId()) ?? ''))
+      .sort((a, b) => a.getPosition().y - b.getPosition().y)
 
-        if (next) {
-          model.setPosition(next)
-          model.setVisible(true)
-        } else {
-          toDelete.push(model.getId())
-        }
-      })
+    const toDelete: string[] = []
+    for (const model of roots) {
+      if (!this.resettle(model)) toDelete.push(model.getId())
+    }
     return toDelete
   }
-}
 
-// -----------------------------------------------------------------------------
-// 순수 헬퍼
-// -----------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // 내부
+  // ---------------------------------------------------------------------------
 
-function horizontalDistance(a: XZ, b: XZ): number {
-  return Math.hypot(a.x - b.x, a.z - b.z)
-}
+  /** 가구를 spot으로, 짐은 상대 위치를 유지해 함께 */
+  private applyMove(session: MoveSession, spot: ModelPosition): void {
+    session.model.setPosition({ x: spot.x, y: spot.y, z: spot.z })
+    for (const c of session.cargo) {
+      c.model.setPosition({ x: spot.x + c.offset.x, y: spot.y + c.offset.y, z: spot.z + c.offset.z })
+    }
+  }
 
-function boxesTouch(a: THREE.Box3, b: THREE.Box3): boolean {
-  return (
-    a.max.x >= b.min.x && a.min.x <= b.max.x &&
-    a.max.z >= b.min.z && a.min.z <= b.max.z &&
-    a.max.y >= b.min.y && a.min.y <= b.max.y
-  )
-}
-
-/** AABB 바닥면에서 바닥 존재 여부를 검사할 지점들 (모서리 + 크기에 따라 내부 격자) */
-function sampleFootprint(box: THREE.Box3): XZ[] {
-  const width = box.max.x - box.min.x
-  const depth = box.max.z - box.min.z
-  const step = Math.min(0.25, Math.max(0.1, Math.max(width, depth) / 8))
-  const points: XZ[] = [
-    { x: box.min.x, z: box.min.z },
-    { x: box.max.x, z: box.min.z },
-    { x: box.min.x, z: box.max.z },
-    { x: box.max.x, z: box.max.z },
-  ]
-
-  if (width > step * 2 || depth > step * 2) {
-    const xs = [0.25, 0.5, 0.75].map((t) => box.min.x + width * t)
-    const zs = [0.25, 0.5, 0.75].map((t) => box.min.z + depth * t)
-    for (const x of xs) for (const z of zs) points.push({ x, z })
-
-    if (width > step * 4 && depth > step * 4) {
-      for (let x = box.min.x + step; x < box.max.x; x += step) {
-        for (let z = box.min.z + step; z < box.max.z; z += step) points.push({ x, z })
+  /** 함께 옮긴 짐을 아래층부터 새 자리에 맞게 다시 앉힌다 */
+  private settleCargo(session: MoveSession): void {
+    for (const c of session.cargo) {
+      const id = c.model.getId()
+      const p = c.model.getPosition()
+      const exclude = new Set([id, ...this.dependentsOf(id).map((m) => m.getId())])
+      const spot =
+        this.validSpotAt(c.model, p.x, p.z, exclude) ??
+        this.findSpot(c.model, { x: p.x, z: p.z }, exclude, { maxRadius: NEAR_RADIUS }) ??
+        this.findSpot(c.model, { x: p.x, z: p.z }, exclude)
+      if (spot) {
+        c.model.setPosition(spot)
+        this.supporterOf.set(id, spot.supporterId)
       }
+      this.visualizer.update(c.model)
     }
   }
 
-  // 1cm 이내 중복 제거
-  return points.filter((p, i) => points.findIndex((q) => Math.abs(q.x - p.x) < 0.01 && Math.abs(q.z - p.z) < 0.01) === i)
+  /** 판정에 쓸 다른 가구들의 현재 발자국 */
+  private others(exclude: Set<string>): Other[] {
+    const result: Other[] = []
+    this.models.forEach((model, id) => {
+      if (exclude.has(id) || !model.isModelLoaded()) return
+      const fp = footprintAt(model)
+      if (fp) result.push({ id, model, fp })
+    })
+    return result
+  }
+
+  /** 받치는 가구의 윗면 높이: 대상 발자국 안쪽 몇 지점에서 아래로 쏜 레이 중 가장 높은 곳 */
+  private surfaceTop(other: Other, fp: Footprint): number | null {
+    const meshes = this.collectMeshes((m) => m === other.model)
+    const cx = (fp.minX + fp.maxX) / 2
+    const cz = (fp.minZ + fp.maxZ) / 2
+    const hx = (fp.maxX - fp.minX) / 4
+    const hz = (fp.maxZ - fp.minZ) / 4
+    let top: number | null = null
+    for (const [x, z] of [[cx, cz], [cx - hx, cz - hz], [cx + hx, cz - hz], [cx - hx, cz + hz], [cx + hx, cz + hz]]) {
+      const hit = this.raycastDown(x, z, other.fp.maxY + 1, meshes)[0]
+      if (hit && (top === null || hit.point.y > top)) top = hit.point.y
+    }
+    return top
+  }
+
+  /** 발자국이 바닥 경계 안에 들어오는 중심 좌표 범위 */
+  private centerRange(model: BaseModel): FloorBounds | null {
+    const bounds = this.getFloorBounds()
+    const fp = footprintAt(model, 0, 0)
+    if (!bounds || !fp) return null
+    const range = { minX: bounds.minX - fp.minX, maxX: bounds.maxX - fp.maxX, minZ: bounds.minZ - fp.minZ, maxZ: bounds.maxZ - fp.maxZ }
+    return range.minX <= range.maxX + 1e-9 && range.minZ <= range.maxZ + 1e-9 ? range : null
+  }
 }
 
-/** 중심에서 바깥으로 동심원을 그리며 후보 위치를 만든다. */
-function spiralPositions(bounds: Bounds, center: XZ, gridSize: number, stepMultiplier: number): XZ[] {
-  const positions: XZ[] = [center]
-  const maxRadius = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) / 2
+const UP = new THREE.Vector3(0, 1, 0)
 
-  for (let radius = gridSize; radius <= maxRadius; radius += gridSize) {
-    const steps = Math.max(8, Math.floor(radius * stepMultiplier))
-    for (let i = 0; i < steps; i++) {
-      const angle = (i / steps) * Math.PI * 2
-      const x = center.x + Math.cos(angle) * radius
-      const z = center.z + Math.sin(angle) * radius
-      if (x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ) positions.push({ x, z })
-    }
-  }
-  return positions
+/** min~max 사이의 탐색 격자 좌표 (정수 인덱스로 만들어 부동소수점 누적 오차가 없다) + 양 끝 */
+function axisSamples(min: number, max: number): number[] {
+  const values = new Set<number>([min, max])
+  const from = Math.ceil(min / SEARCH_STEP - 1e-6)
+  const to = Math.floor(max / SEARCH_STEP + 1e-6)
+  for (let i = from; i <= to; i++) values.add(THREE.MathUtils.clamp(i * SEARCH_STEP, min, max))
+  return [...values]
 }

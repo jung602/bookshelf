@@ -1,12 +1,16 @@
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { ModelManager } from '../models/ModelManager'
-import type { BaseModel, ModelPosition, ModelRotation } from '../../objects/BaseModel'
+import type { BaseModel } from '../../objects/BaseModel'
+import type { MoveSession } from '../models/FloorModelManager'
+import type { WallMoveSession } from '../models/WallModelManager'
+import { getBottomOffset } from '../visualization/BoundingBoxUtils'
 import { isWallModel } from '../../objects/modelTypes'
 import { OVERLAY_LAYER, SCENE_LAYER } from '../../layers'
 
-const WALL_DRAG_Y_SCALE = 2.0 // 벽 가구 Y축 드래그 민감도
 const DRAG_THRESHOLD_PX = 5
+const UP = new THREE.Vector3(0, 1, 0)
+const FLOOR_PLANE = new THREE.Plane(UP, 0)
 const CLICK_DURATION_MS = 300
 
 export interface GizmoState {
@@ -15,17 +19,16 @@ export interface GizmoState {
   screenPosition: { x: number; y: number } | null
 }
 
-interface DragSession {
-  model: BaseModel
-  plane: THREE.Plane
-  startPointer: { x: number; y: number } // client 좌표
-  startTime: number
-  startMouseY: number // NDC
-  startModelY: number
-  previousPosition: ModelPosition
-  previousRotation: ModelRotation
-  moved: boolean // 임계값 이상 움직였는지
-}
+type DragSession =
+  | {
+      kind: 'floor'
+      model: BaseModel
+      move: MoveSession
+      /** 잡은 지점과 가구 중심의 수평 차이 */
+      grab: THREE.Vector2
+      moved: boolean
+    }
+  | { kind: 'wall'; model: BaseModel; move: WallMoveSession; moved: boolean }
 
 /**
  * 캔버스 포인터 입력(마우스/터치 공통)을 받아 가구 선택, 드래그 이동, 회전을 처리한다.
@@ -48,6 +51,8 @@ export class InteractionManager {
     private onGizmoStateChange?: (state: GizmoState) => void,
     /** 드래그 중인 가구를 별도 레이어로 그리기 시작/끝낼 때 (후처리 패스에 알림) */
     private onOverlayChange?: (active: boolean) => void,
+    /** 회전할 자리가 없을 때 등 사용자에게 알릴 메시지 */
+    private onBlocked?: (message: string) => void,
   ) {
     // 드래그 중인 가구(OVERLAY_LAYER)도 레이캐스트 대상에 포함
     this.raycaster.layers.enableAll()
@@ -161,46 +166,62 @@ export class InteractionManager {
   // ---------------------------------------------------------------------------
 
   private beginDrag(model: BaseModel, event: PointerEvent): void {
-    const position = model.getPosition()
-    const cameraDirection = new THREE.Vector3()
-    this.camera.getWorldDirection(cameraDirection)
+    this.raycaster.setFromCamera(this.pointer, this.camera)
 
-    this.drag = {
-      model,
-      // 화면과 평행하고 모델을 지나는 평면 위에서 2D처럼 끌어 옮긴다
-      plane: new THREE.Plane().setFromNormalAndCoplanarPoint(cameraDirection, new THREE.Vector3(position.x, position.y, position.z)),
-      startPointer: { x: event.clientX, y: event.clientY },
-      startTime: performance.now(),
-      startMouseY: this.pointer.y,
-      startModelY: position.y,
-      previousPosition: position,
-      previousRotation: model.getRotation(),
-      moved: false,
+    if (isWallModel(model)) {
+      const hit = this.raycaster.intersectObjects(this.modelManager.getWallMeshes(), false)[0]
+      this.drag = { kind: 'wall', model, move: this.modelManager.getWallManager().beginMove(model, hit), moved: false }
+    } else {
+      const move = this.modelManager.getFloorManager().beginMove(model)
+      const p = model.getPosition()
+      // 잡은 지점: 가구 표면에서 포인터가 닿은 곳 (없으면 가구 바닥 높이의 수평면)
+      const onModel = this.raycaster.intersectObjects(this.modelManager.collectModelMeshes((m) => m === model), false)[0]
+      const point =
+        onModel?.point ??
+        this.raycaster.ray.intersectPlane(new THREE.Plane(UP, -(p.y + getBottomOffset(model))), new THREE.Vector3())
+      const grab = point ? new THREE.Vector2(p.x - point.x, p.z - point.z) : new THREE.Vector2()
+      this.drag = { kind: 'floor', model, move, grab, moved: false }
     }
 
-    this.setModelAlwaysOnTop(model, true)
+    this.setAlwaysOnTop(this.draggedModels(), true)
     this.renderer.domElement.style.cursor = 'grabbing'
     this.renderer.domElement.setPointerCapture?.(event.pointerId)
     this.controls.enabled = false
   }
 
+  /** 끄는 중인 가구와 그 위에 실려 함께 움직이는 가구들 */
+  private draggedModels(): BaseModel[] {
+    if (!this.drag) return []
+    return this.drag.kind === 'floor' ? [this.drag.model, ...this.drag.move.cargo.map((c) => c.model)] : [this.drag.model]
+  }
+
   private updateDrag(): void {
     const drag = this.drag
-    if (!drag) return
-
+    if (!drag?.moved) return
     this.raycaster.setFromCamera(this.pointer, this.camera)
-    const point = new THREE.Vector3()
-    if (!this.raycaster.ray.intersectPlane(drag.plane, point)) return
 
-    drag.model.setPosition({
-      x: point.x,
-      y: isWallModel(drag.model) ? drag.startModelY + (this.pointer.y - drag.startMouseY) * WALL_DRAG_Y_SCALE : point.y,
-      z: point.z,
-    })
+    if (drag.kind === 'wall') {
+      // 포인터가 가리키는 벽에 붙어서 따라온다
+      const hit = this.raycaster.intersectObjects(this.modelManager.getWallMeshes(), false)[0]
+      if (hit) this.modelManager.getWallManager().previewMove(drag.move, hit)
+      return
+    }
+
+    // 바닥 가구: 포인터가 가리키는 표면(바닥 또는 다른 가구 윗면)으로 따라와 그 위에 얹힌다
+    const exclude = drag.move.exclude
+    const surfaces = [
+      ...this.modelManager.getFloorManager().getFloorMeshes(),
+      ...this.modelManager.collectModelMeshes((m) => !exclude.has(m.getId()) && !isWallModel(m)),
+    ]
+    const point =
+      this.raycaster.intersectObjects(surfaces, false)[0]?.point ??
+      this.raycaster.ray.intersectPlane(FLOOR_PLANE, new THREE.Vector3())
+    if (point) this.modelManager.getFloorManager().previewMove(drag.move, point.x + drag.grab.x, point.z + drag.grab.y)
   }
 
   private endDrag(): void {
     const drag = this.drag
+    const dragged = this.draggedModels()
     this.drag = null
     this.pressStart = null
     this.activePointerId = null
@@ -208,88 +229,27 @@ export class InteractionManager {
     this.renderer.domElement.style.cursor = 'default'
     if (!drag) return
 
-    this.setModelAlwaysOnTop(drag.model, false)
+    this.setAlwaysOnTop(dragged, false)
 
-    if (!drag.moved) {
-      // 클릭만 한 경우 원래 상태 유지
-      drag.model.setPosition(drag.previousPosition)
-      drag.model.setRotation(drag.previousRotation)
-      return
-    }
-
-    if (isWallModel(drag.model)) {
-      this.dropWallModel(drag)
+    if (drag.kind === 'wall') {
+      const wall = this.modelManager.getWallManager()
+      if (drag.moved) wall.commitMove(drag.move)
+      else wall.cancelMove(drag.move)
     } else {
-      this.dropFloorModel(drag)
+      const floor = this.modelManager.getFloorManager()
+      if (drag.moved) floor.commitMove(drag.move)
+      else floor.cancelMove(drag.move)
     }
-    this.modelManager.updateModelBoundingBox(drag.model.getId())
-  }
-
-  private restore(drag: DragSession): void {
-    drag.model.setPosition(drag.previousPosition)
-    drag.model.setRotation(drag.previousRotation)
-  }
-
-  /** 벽 가구: 포인터가 가리키는 벽 → 가장 가까운 벽 → 원위치 순으로 시도 */
-  private dropWallModel(drag: DragSession): void {
-    const wallManager = this.modelManager.getWallManager()
-    this.raycaster.setFromCamera(this.pointer, this.camera)
-    if (wallManager.attachToVisibleWall(drag.model, this.raycaster, this.camera)) return
-
-    const pos = drag.model.getPosition()
-    if (!wallManager.attachToNearestWall(drag.model, pos.x, pos.z, pos.y)) this.restore(drag)
-  }
-
-  /** 바닥 가구: 포인터가 가리키는 바닥/가구 위 → 현재 위치 보정 → 근처 빈자리 → 원위치 */
-  private dropFloorModel(drag: DragSession): void {
-    const floorManager = this.modelManager.getFloorManager()
-    const model = drag.model
-
-    if (!this.attachFloorModelToVisibleSurface(model)) {
-      const pos = model.getPosition()
-      if (floorManager.canPlaceOnFloor(model, pos.x, pos.z)) {
-        model.setPosition(floorManager.calculateAdjustedPosition(model, pos.x, pos.y, pos.z))
-      } else {
-        const near = floorManager.findNearestValidPositionNear(model, pos.x, pos.z)
-        if (near) model.setPosition({ x: near.x, y: floorManager.restingY(model, near.x, near.z), z: near.z })
-        else this.restore(drag) // 비정형 바닥의 빈 공간에 놓이는 것 방지
-      }
-    }
-
-    // 옮긴 가구 위/아래에 있던 가구들의 지지 관계 재계산
-    floorManager.recalculateOtherModelPositions(model.getId(), drag.previousPosition)
-  }
-
-  /** 화면 위치에서 보이는 표면(바닥 또는 지지 가능한 가구)에 바닥 가구를 내려놓는다. */
-  private attachFloorModelToVisibleSurface(model: BaseModel): boolean {
-    const floorManager = this.modelManager.getFloorManager()
-    const meshes = [
-      ...floorManager.getFloorMeshes(),
-      ...this.modelManager.collectModelMeshes((other) => other !== model && !isWallModel(other)),
-    ]
-    if (meshes.length === 0) return false
-
-    this.raycaster.setFromCamera(this.pointer, this.camera)
-    const hit = this.raycaster.intersectObjects(meshes, false)[0]
-    if (!hit) return false
-
-    if (!hit.object.userData.isFloor) {
-      const surface = this.modelManager.getModel(hit.object.userData.modelId)
-      if (!surface || !floorManager.canModelSupportAnother(surface, model, hit.point.x, hit.point.z)) return false
-    }
-    model.setPosition(floorManager.calculateAdjustedPosition(model, hit.point.x, hit.point.y, hit.point.z))
-    return true
+    dragged.forEach((m) => this.modelManager.updateModelBoundingBox(m.getId()))
   }
 
   /**
-   * 드래그 중인 가구를 다른 물체에 가려지지 않게 맨 위에 그린다.
-   * 가구를 OVERLAY 레이어로 옮기면 후처리 패스가 따로 렌더링해서 합성한다.
+   * 드래그 중인 가구(와 짐)를 다른 물체에 가려지지 않게 맨 위에 그린다.
+   * OVERLAY 레이어로 옮기면 후처리 패스가 따로 렌더링해서 합성한다.
    */
-  private setModelAlwaysOnTop(model: BaseModel, enabled: boolean): void {
-    const object = model.getModel()
-    if (!object) return
+  private setAlwaysOnTop(models: BaseModel[], enabled: boolean): void {
     const layer = enabled ? OVERLAY_LAYER : SCENE_LAYER
-    object.traverse((child) => child.layers.set(layer))
+    for (const model of models) model.getModel()?.traverse((child) => child.layers.set(layer))
     this.onOverlayChange?.(enabled)
   }
 
@@ -297,49 +257,22 @@ export class InteractionManager {
   // 회전
   // ---------------------------------------------------------------------------
 
+  /**
+   * 90도 회전. 바닥 가구는 위에 올려진 물건과 함께 돌고, 회전한 모양으로 자리가 없으면 근처로 옮기거나 그대로 둔다.
+   * 벽 가구는 방을 따라 다음 벽으로 옮겨 간다.
+   */
   public rotateModel(modelId: string, direction: 'left' | 'right'): void {
     const model = this.modelManager.getModel(modelId)
     if (!model) return
+    const dir = direction === 'left' ? -1 : 1
 
-    const previousPosition = model.getPosition()
-    model.rotateY90(direction === 'left' ? -1 : 1)
+    const rotated = isWallModel(model)
+      ? this.modelManager.getWallManager().moveToNextWall(model, dir)
+      : this.modelManager.getFloorManager().rotate(model, dir)
+    if (!rotated) this.onBlocked?.('돌리거나 옮길 자리가 없습니다. 주변 가구를 치우고 다시 시도해주세요.')
 
-    const floorManager = this.modelManager.getFloorManager()
-    if (isWallModel(model)) {
-      const pos = model.getPosition()
-      this.modelManager.getWallManager().attachToNearestWall(model, pos.x, pos.z, pos.y)
-    } else if (!this.resettleAfterRotation(model)) {
-      // 회전한 모양으로는 놓을 공간이 없음
-      this.modelManager.removeModel(modelId)
-      this.hideGizmo()
-      return
-    }
-
-    floorManager.recalculateOtherModelPositions(modelId, previousPosition)
     this.showGizmoAtModelTop(model)
-    this.modelManager.updateModelBoundingBox(modelId)
-  }
-
-  /** 회전 후 현재 자리 → 근처 빈자리 → 바닥 전체 순으로 다시 앉힌다. */
-  private resettleAfterRotation(model: BaseModel): boolean {
-    const floorManager = this.modelManager.getFloorManager()
-    const pos = model.getPosition()
-
-    if (floorManager.canPlaceOnFloor(model, pos.x, pos.z)) {
-      floorManager.placeOnFloor(model, pos.x, pos.z)
-      return true
-    }
-    const near = floorManager.findNearestValidPositionNear(model, pos.x, pos.z)
-    if (near) {
-      model.setPosition({ x: near.x, y: floorManager.restingY(model, near.x, near.z), z: near.z })
-      return true
-    }
-    const optimal = floorManager.findOptimalPlacement(model)
-    if (optimal) {
-      model.setPosition(optimal)
-      return true
-    }
-    return false
+    this.modelManager.updateAllBoundingBoxes()
   }
 
   // ---------------------------------------------------------------------------

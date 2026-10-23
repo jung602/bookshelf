@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { BaseModel } from '../../objects/BaseModel'
 import { isWallModel } from '../../objects/modelTypes'
+import { calculateBoundingBox } from './BoundingBoxUtils'
 
 const FLOOR_COLOR = 0x00ffff
 const WALL_COLOR = 0xffff00
@@ -48,7 +49,8 @@ export class BoundingBoxVisualizer {
       const p = model.getPosition()
       helper.position.set(p.x, p.y + custom.offsetY + custom.height / 2, p.z)
     } else {
-      helper = new THREE.Box3Helper(new THREE.Box3().setFromObject(object), color)
+      // 배치 엔진이 실제로 쓰는 충돌 상자를 그린다
+      helper = new THREE.Box3Helper(calculateBoundingBox(model) ?? new THREE.Box3().setFromObject(object), color)
     }
 
     this.scene.add(helper)

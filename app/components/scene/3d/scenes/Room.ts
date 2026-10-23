@@ -4,7 +4,16 @@ import * as THREE from 'three'
 export type FloorGrid = boolean[][]
 
 export const GRID_SIZE = 5
-const TILE_SIZE = 1
+export const TILE_SIZE = 1
+const GRID_OFFSET = ((GRID_SIZE - 1) * TILE_SIZE) / 2
+
+/** 월드 좌표 (x, z)가 속한 격자 칸 */
+export function cellAt(x: number, z: number): { row: number; col: number } {
+  return {
+    row: Math.floor((z + GRID_OFFSET) / TILE_SIZE + 0.5),
+    col: Math.floor((x + GRID_OFFSET) / TILE_SIZE + 0.5),
+  }
+}
 
 export interface RoomSurfaceOptions {
   grid: FloorGrid
